@@ -1,0 +1,158 @@
+namespace ironcomet.vk
+
+priv const WIDTH: u32 = 1280
+priv const HEIGHT: u32 = 720
+priv const SCRATCH_BYTES: u64 = 4096
+
+// Keep nested Vulkan inputs at stable addresses until their synchronous calls
+// return. The alignment and size bounds are checked before each store. Only
+// plain @repr(C) records and handles go here, never owned Blood data.
+priv linear struct Scratch { base: u64, used: u64 = 0 }
+
+priv fn release_scratch(move arena: Scratch) needs { Discovery } {
+    let Scratch { base, .. } = move arena
+    Discovery.release(base)
+}
+
+priv fn pin<T: std.Copy>(mut arena: Scratch, value: T) -> u64 needs { std.Unsafe } fails { LoaderError } {
+    let at = (arena.used + 7) / 8 * 8
+    let size = std.mem.size_of<T>()
+    if std.mem.align_of<T>() > 8 || at > SCRATCH_BYTES || size > SCRATCH_BYTES - at { fail LoaderError.ScratchOverflow }
+    let address = arena.base + at
+    std.ffi.MutPtr.from_raw<T>(address).write(value)
+    arena.used = at + size
+    address
+}
+
+priv fn shader(device: u64, path: str) -> u64 needs { Graphics, Discovery, std.Unsafe, std.sys.Fs } fails { LoaderError, std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    if bytes.len() < 20 || bytes.len() % 4 != 0 || std.bytes.load_u32_le(bytes, 0) != 0x07230203 {
+        fail LoaderError.InvalidShader(path.clone())
+    }
+    // VkShaderModuleCreateInfo requires an aligned uint32_t array.
+    let code = Discovery.allocate(bytes.len())
+    if code == 0 { fail LoaderError.AllocationFailed }
+    defer Discovery.release(code)
+    let words = std.ffi.MutPtr.from_raw<u32>(code)
+    for i in 0..(bytes.len() / 4) {
+        words.write_at(i, std.bytes.load_u32_le(bytes, i * 4))
+    }
+    let info = ModuleInfo { code_size: bytes.len(), code }
+    let handle: u64 = 0
+    check("vkCreateShaderModule", Graphics.create_shader_module(device, info, 0, mut handle))?
+    handle
+}
+
+priv fn color_pass(device: u64, mut arena: Scratch) -> u64 needs { Graphics, std.Unsafe } fails { LoaderError } {
+    let attachments = pin(mut arena, Attachment {})?
+    let colors = pin(mut arena, AttachmentRef {})?
+    let subpasses = pin(mut arena, Subpass { colors })?
+    let dependencies = pin(mut arena, Dependency {})?
+    let info = PassInfo { attachments, subpasses, dependencies }
+    let handle: u64 = 0
+    check("vkCreateRenderPass", Graphics.create_render_pass(device, info, 0, mut handle))?
+    handle
+}
+
+priv fn triangle_pipeline(device: u64, layout: u64, render_pass: u64, mut arena: Scratch) -> u64 needs { Graphics, Discovery, std.Unsafe, std.sys.Fs } fails { LoaderError, std.sys.IoError } {
+    let vertex = shader(device, "data/shaders/triangle.vert.spv")?
+    defer Graphics.destroy_shader_module(device, vertex, 0)
+    let fragment = shader(device, "data/shaders/triangle.frag.spv")?
+    defer Graphics.destroy_shader_module(device, fragment, 0)
+    let name = std.ffi.CStr.as_ptr(c"main")
+    let stages = pin(mut arena, [StageInfo { stage: 1, module: vertex, name }, StageInfo { stage: 16, module: fragment, name }])?
+    let viewports = pin(mut arena, Viewport { width: WIDTH.to_f32(), height: HEIGHT.to_f32() })?
+    let scissors = pin(mut arena, Rect { width: WIDTH, height: HEIGHT })?
+    let attachments = pin(mut arena, BlendAttachment {})?
+    let info = PipelineInfo {
+        stages, layout, render_pass,
+        vertex_input: pin(mut arena, VertexInput {})?,
+        assembly: pin(mut arena, Assembly {})?,
+        viewport: pin(mut arena, ViewportInfo { viewports, scissors })?,
+        raster: pin(mut arena, Raster {})?,
+        sampling: pin(mut arena, Sampling {})?,
+        blend: pin(mut arena, BlendInfo { attachments })?
+    }
+    let handle: u64 = 0
+    check("vkCreateGraphicsPipelines", Graphics.create_pipeline(device, 0, 1, info, 0, mut handle))?
+    handle
+}
+
+priv fn draw_triangle(ctx: Context, target: Image, staging: MappedBuffer) needs { Gpu, Discovery, Graphics, std.Unsafe, std.sys.Fs } fails { LoaderError, std.sys.IoError } {
+    let base = Discovery.allocate(SCRATCH_BYTES)
+    if base == 0 { fail LoaderError.AllocationFailed }
+    let arena = Scratch { base }
+    defer release_scratch(move arena)
+    let device = ctx.device
+    let view_info = ViewInfo { image: target.handle }
+    let image_view: u64 = 0
+    check("vkCreateImageView", Graphics.create_image_view(device, view_info, 0, mut image_view))?
+    defer Graphics.destroy_image_view(device, image_view, 0)
+    let render_pass = color_pass(device, mut arena)?
+    defer Graphics.destroy_render_pass(device, render_pass, 0)
+    let attachments = pin(mut arena, image_view)?
+    let fb_info = FramebufferInfo { render_pass, attachments, width: WIDTH, height: HEIGHT }
+    let framebuffer: u64 = 0
+    check("vkCreateFramebuffer", Graphics.create_framebuffer(device, fb_info, 0, mut framebuffer))?
+    defer Graphics.destroy_framebuffer(device, framebuffer, 0)
+    let layout: u64 = 0
+    check("vkCreatePipelineLayout", Graphics.create_pipeline_layout(device, LayoutInfo {}, 0, mut layout))?
+    defer Graphics.destroy_pipeline_layout(device, layout, 0)
+    let pipeline = triangle_pipeline(device, layout, render_pass, mut arena)?
+    defer Graphics.destroy_pipeline(device, pipeline, 0)
+
+    let area = Rect { width: WIDTH, height: HEIGHT }
+    let clears = pin(mut arena, ClearColor { red: 0.035, green: 0.055, blue: 0.12 })?
+    let pass_info = PassBegin { render_pass, framebuffer, area, clears }
+    begin_commands(ctx)?
+    let cmd = ctx.command
+    Graphics.cmd_begin_render_pass(cmd, pass_info, 0)
+    Graphics.cmd_bind_pipeline(cmd, 0, pipeline)
+    Graphics.cmd_draw(cmd, 3, 1, 0, 0)
+    Graphics.cmd_end_render_pass(cmd)
+    // The render pass's final layout and external dependency make the color
+    // writes available to this tightly packed copy. Make its writes host-visible.
+    let copy = ImageCopy { width: WIDTH, height: HEIGHT }
+    Graphics.cmd_copy_image_to_buffer(cmd, target.handle, 6, staging.handle, 1, copy)
+    Graphics.cmd_pipeline_barrier(cmd, 4096, 16384, 0, 1, HostBarrier {}, 0, 0, 0, 0)
+    submit_and_wait(ctx)?
+}
+
+// Uncompressed 32-bit true-color TGA: origin top left, eight alpha bits.
+priv fn save_tga(staging: MappedBuffer, path: str) needs { std.Unsafe, std.sys.Fs } fails { std.sys.IoError, LoaderError } {
+    let size = WIDTH.to_u64() * HEIGHT.to_u64() * 4
+    if staging.size < size { fail LoaderError.MappingMismatch }
+    let out: Vec<u8> = Vec.filled(18 + size, 0)
+    out[2] = 2
+    out[12] = (WIDTH & 255).to_u8()
+    out[13] = (WIDTH >> 8).to_u8()
+    out[14] = (HEIGHT & 255).to_u8()
+    out[15] = (HEIGHT >> 8).to_u8()
+    out[16] = 32
+    out[17] = 40
+    let rgba = std.ffi.Ptr.from_raw<u8>(staging.address)
+    for i in 0..(size / 4) {
+        let at = i * 4
+        out[18 + at] = rgba.read_at(at + 2)
+        out[19 + at] = rgba.read_at(at + 1)
+        out[20 + at] = rgba.read_at(at)
+        out[21 + at] = rgba.read_at(at + 3)
+    }
+    std.sys.Fs.write(path, out)?
+}
+
+pub fn triangle(extensions: [Extension], layers: [Layer], path: str) needs { Loader, Discovery, Gpu, Graphics, Storage, std.Unsafe, std.sys.Stdio, std.sys.Fs } fails { LoaderError, std.sys.IoError } {
+    let session = open_session(extensions, layers)?
+    defer close_session(move session)
+    let choice = inspect(session.instance)?
+    let ctx = open_context(choice, false)?
+    defer close_context(move ctx)
+    let staging = mapped_buffer(ctx, WIDTH.to_u64() * HEIGHT.to_u64() * 4, 2)?
+    defer close_buffer(ctx, move staging)
+    let target = rgba_image(ctx, WIDTH, HEIGHT, 17)?
+    defer close_image(ctx, move target)
+    draw_triangle(ctx, target, staging)?
+    invalidate_host(ctx, staging)?
+    save_tga(staging, path)?
+    std.sys.Stdio.write_out("Saved ${WIDTH}x${HEIGHT} RGBA8 to $path\n")?
+}

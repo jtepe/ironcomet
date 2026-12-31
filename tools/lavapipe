@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Headless test launcher; never source this file or use it for desktop play.
+set -euo pipefail
+root=$HOME/.local/opt/ironcomet-deps/usr
+lib=$root/lib/x86_64-linux-gnu
+export PATH="$root/bin:$PATH" LD_LIBRARY_PATH="$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LIBRARY_PATH="$lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+# Blood's native test subprocess does not inherit LD_LIBRARY_PATH.
+# Give only the temporary test executables a local runtime search path.
+if [[ ${1:-} == blood && ${2:-} == test ]]; then
+    export LD_RUN_PATH="$lib"
+fi
+export VK_DRIVER_FILES="$root/share/vulkan/icd.d/lvp_icd.json"
+export VK_LAYER_PATH="$root/share/vulkan/explicit_layer.d"
+unset VK_ICD_FILENAMES DISPLAY WAYLAND_DISPLAY
+if [[ -z ${XDG_RUNTIME_DIR:-} ]]; then
+    export XDG_RUNTIME_DIR=$HOME/.local/opt/ironcomet-deps/runtime
+    mkdir -m 700 -p "$XDG_RUNTIME_DIR"
+fi
+exec "$@"

@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p data/shaders
+for src in shaders/*.vert shaders/*.frag; do
+    out="data/$src.spv"
+    tools/lavapipe glslangValidator -V --target-env vulkan1.0 "$src" -o "$out"
+    tools/lavapipe spirv-val --target-env vulkan1.0 "$out"
+done

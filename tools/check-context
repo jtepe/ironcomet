@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Headless milestone 4 integration check. Build and run the earlier probes first.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tools/check-probe
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+run() {
+    VK_LOADER_DEBUG=layer timeout 60s tools/lavapipe ./ironcomet --context "$@"
+}
+verify() {
+    local log=$1 cycles=$2
+    if grep -Ei 'Vulkan debug:|VUID-|Validation Error|ERROR:' "$log"; then
+        echo 'Unexpected Vulkan diagnostics' >&2
+        return 1
+    fi
+    [[ $(grep -c 'Validation: true, debug utils: true' "$log") == "$cycles" &&
+       $(grep -c 'Inserted device layer "VK_LAYER_KHRONOS_validation"' "$log") == "$cycles" &&
+       $(grep -c 'Unloading layer library .*libVkLayer_khronos_validation.so' "$log") == "$cycles" ]]
+}
+# Fail after creating the device, command pool, command buffer and fence.
+status=0
+run --fail-after-fence > "$tmp/failure" 2>&1 || status=$?
+if [[ $status != 1 ]] || ! grep -q 'LoaderError.InjectedAfterFence' "$tmp/failure" ||
+   ! verify "$tmp/failure" 1; then
+    cat "$tmp/failure" >&2; exit 1
+fi
+# Catch that same failure, then initialize and close three times in one process.
+log=$tmp/stress
+if ! run --stress > "$log" 2>&1 || ! verify "$log" 4; then
+    cat "$log" >&2; exit 1
+fi
+for expected in '1 Recovered from injected failure' '3 Empty submission 1: fence signaled' \
+                '3 Empty submission 2: fence signaled' '3 Context closed cleanly' \
+                '3 RGBA8 1280x720 bound; 3686400 bytes mapped, host readback OK'; do
+    if [[ $(grep -Fxc "${expected#* }" "$log") != "${expected%% *}" ]]; then
+        cat "$log" >&2; exit 1
+    fi
+done
+echo 'PASS: injected failure, recovery, 3 complete lifecycles, 6 fenced submissions, mapped buffers and images'

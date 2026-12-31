@@ -1,0 +1,206 @@
+namespace ironcomet.vk
+
+// LP64 Vulkan 1.0. Headless uses one graphics queue, no extensions or features.
+@repr(C) @derive(Copy)
+priv struct QueueInfo {
+    kind: u32 = 2, next: u64 = 0, flags: u32 = 0
+    family: u32, count: u32 = 1, priorities: u64
+}
+@repr(C)
+priv struct DeviceInfo {
+    kind: u32 = 3, next: u64 = 0, flags: u32 = 0
+    count: u32 = 1, queues: u64
+    layer_count: u32 = 0, layers: u64 = 0
+    extension_count: u32 = 0, extensions: u64 = 0, features: u64 = 0
+}
+@repr(C) @derive(Copy)
+priv struct PoolInfo { kind: u32 = 39, next: u64 = 0, flags: u32 = 0, family: u32 }
+@repr(C) @derive(Copy)
+priv struct CommandInfo { kind: u32 = 40, next: u64 = 0, pool: u64, level: u32 = 0, count: u32 = 1 }
+@repr(C) @derive(Copy)
+priv struct BeginInfo { kind: u32 = 42, next: u64 = 0, flags: u32 = 1, inheritance: u64 = 0 }
+@repr(C) @derive(Copy)
+priv struct FenceInfo { kind: u32 = 8, next: u64 = 0, flags: u32 = 0 }
+@repr(C)
+priv struct SubmitInfo {
+    kind: u32 = 4, next: u64 = 0
+    wait_count: u32 = 0, waits: u64 = 0, stages: u64 = 0
+    command_count: u32 = 1, commands: u64
+    signal_count: u32 = 0, signals: u64 = 0
+}
+
+pub extern service Gpu {
+    fn create(physical: u64, info: DeviceInfo, allocator: u64, mut device: u64) -> i32 = "vkCreateDevice"
+    fn destroy(device: u64, allocator: u64) = "vkDestroyDevice"
+    fn lookup(device: u64, name: std.ffi.CStr) -> u64 = "vkGetDeviceProcAddr"
+    @indirect fn get_device_queue(fp: u64, device: u64, family: u32, index: u32, mut queue: u64)
+    @indirect fn create_command_pool(fp: u64, device: u64, info: PoolInfo, allocator: u64, mut pool: u64) -> i32
+    @indirect fn destroy_command_pool(fp: u64, device: u64, pool: u64, allocator: u64)
+    @indirect fn reset_command_pool(fp: u64, device: u64, pool: u64, flags: u32) -> i32
+    @indirect fn allocate_command_buffers(fp: u64, device: u64, info: CommandInfo, mut command: u64) -> i32
+    @indirect fn begin_command_buffer(fp: u64, command: u64, info: BeginInfo) -> i32
+    @indirect fn end_command_buffer(fp: u64, command: u64) -> i32
+    @indirect fn create_fence(fp: u64, device: u64, info: FenceInfo, allocator: u64, mut fence: u64) -> i32
+    @indirect fn destroy_fence(fp: u64, device: u64, fence: u64, allocator: u64)
+    @indirect fn reset_fences(fp: u64, device: u64, count: u32, @ptr fences: [u64]) -> i32
+    @indirect fn queue_submit(fp: u64, queue: u64, count: u32, info: SubmitInfo, fence: u64) -> i32
+    @indirect fn wait_for_fences(fp: u64, device: u64, count: u32, @ptr fences: [u64], all: u32, timeout: u64) -> i32
+    @indirect fn device_wait_idle(fp: u64, device: u64) -> i32
+}
+
+// Scoped to the device that supplied the pointers. Resolve everything before
+// creating children, so even an incomplete dispatch table can be torn down.
+priv struct Dispatch {
+    get_device_queue: u64
+    create_command_pool: u64
+    destroy_command_pool: u64
+    reset_command_pool: u64
+    allocate_command_buffers: u64
+    begin_command_buffer: u64
+    end_command_buffer: u64
+    create_fence: u64
+    destroy_fence: u64
+    reset_fences: u64
+    queue_submit: u64
+    wait_for_fences: u64
+    device_wait_idle: u64
+}
+
+priv fn device_entry(device: u64, name: std.ffi.CStr) -> u64 needs { Gpu } fails { LoaderError } {
+    let fp = Gpu.lookup(device, name)
+    if fp == 0 { fail LoaderError.MissingFunction(name.to_str() ?? "<invalid name>") }
+    fp
+}
+
+priv fn dispatch(device: u64) -> Dispatch needs { Gpu } fails { LoaderError } {
+    Dispatch {
+        get_device_queue: device_entry(device, c"vkGetDeviceQueue")?
+        create_command_pool: device_entry(device, c"vkCreateCommandPool")?
+        destroy_command_pool: device_entry(device, c"vkDestroyCommandPool")?
+        reset_command_pool: device_entry(device, c"vkResetCommandPool")?
+        allocate_command_buffers: device_entry(device, c"vkAllocateCommandBuffers")?
+        begin_command_buffer: device_entry(device, c"vkBeginCommandBuffer")?
+        end_command_buffer: device_entry(device, c"vkEndCommandBuffer")?
+        create_fence: device_entry(device, c"vkCreateFence")?
+        destroy_fence: device_entry(device, c"vkDestroyFence")?
+        reset_fences: device_entry(device, c"vkResetFences")?
+        queue_submit: device_entry(device, c"vkQueueSubmit")?
+        wait_for_fences: device_entry(device, c"vkWaitForFences")?
+        device_wait_idle: device_entry(device, c"vkDeviceWaitIdle")?
+    }
+}
+
+priv linear struct Context {
+    device: u64
+    api: Dispatch
+    memory: Memory
+    queue: u64
+    pool: u64
+    command: u64
+    fence: u64
+}
+
+priv fn create_device(choice: HeadlessChoice) -> u64 needs { Discovery, Gpu, std.Unsafe } fails { LoaderError } {
+    // One aligned block for the queue record followed by its float priority.
+    let bytes = std.mem.size_of<QueueInfo>()
+    let base = Discovery.allocate(bytes + 4)
+    if base == 0 { fail LoaderError.AllocationFailed }
+    defer Discovery.release(base)
+    std.ffi.MutPtr.from_raw<f32>(base + bytes).write(1.0)
+    let queue = QueueInfo { family: choice.family, priorities: base + bytes }
+    std.ffi.MutPtr.from_raw<QueueInfo>(base).write(queue)
+    let device: u64 = 0
+    check("vkCreateDevice", Gpu.create(choice.physical, DeviceInfo { queues: base }, 0, mut device))?
+    if device == 0 { fail LoaderError.InvalidHandle }
+    device
+}
+
+priv fn open_context(choice: HeadlessChoice, inject_failure: bool) -> Context needs { Discovery, Gpu, std.Unsafe } fails { LoaderError } {
+    let device = create_device(choice)?
+    errdefer Gpu.destroy(device, 0)
+    let api = dispatch(device)?
+    let queue: u64 = 0
+    Gpu.get_device_queue(api.get_device_queue, device, choice.family, 0, mut queue)
+    if queue == 0 { fail LoaderError.InvalidHandle }
+    let pool: u64 = 0
+    let info = PoolInfo { family: choice.family }
+    check("vkCreateCommandPool", Gpu.create_command_pool(api.create_command_pool, device, info, 0, mut pool))?
+    errdefer Gpu.destroy_command_pool(api.destroy_command_pool, device, pool, 0)
+    let command: u64 = 0
+    check("vkAllocateCommandBuffers", Gpu.allocate_command_buffers(api.allocate_command_buffers, device, CommandInfo { pool }, mut command))?
+    let fence: u64 = 0
+    check("vkCreateFence", Gpu.create_fence(api.create_fence, device, FenceInfo {}, 0, mut fence))?
+    errdefer Gpu.destroy_fence(api.destroy_fence, device, fence, 0)
+    if inject_failure { fail LoaderError.InjectedAfterFence }
+    let memory = Memory {}
+    Discovery.memory(choice.physical, mut memory)
+    Context { device, api, memory, queue, pool, command, fence }
+}
+
+priv fn close_context(move ctx: Context) needs { Gpu, std.Unsafe } {
+    let Context { device, api, pool, fence, .. } = move ctx
+    Gpu.destroy_fence(api.destroy_fence, device, fence, 0)
+    // Destroying the pool implicitly frees its primary command buffer.
+    Gpu.destroy_command_pool(api.destroy_command_pool, device, pool, 0)
+    Gpu.destroy(device, 0)
+}
+
+// Single flight: begin only after submit_and_wait completed. Failures abort
+// the current recording session rather than reusing a pending command buffer.
+priv fn begin_commands(ctx: Context) needs { Gpu, std.Unsafe } fails { LoaderError } {
+    check("vkResetCommandPool", Gpu.reset_command_pool(ctx.api.reset_command_pool, ctx.device, ctx.pool, 0))?
+    check("vkBeginCommandBuffer", Gpu.begin_command_buffer(ctx.api.begin_command_buffer, ctx.command, BeginInfo {}))?
+}
+
+priv fn submit_and_wait(ctx: Context) needs { Gpu, Discovery, std.Unsafe } fails { LoaderError } {
+    check("vkEndCommandBuffer", Gpu.end_command_buffer(ctx.api.end_command_buffer, ctx.command))?
+    let commands = Discovery.allocate(8)
+    if commands == 0 { fail LoaderError.AllocationFailed }
+    defer Discovery.release(commands)
+    std.ffi.MutPtr.from_raw<u64>(commands).write(ctx.command)
+    let fences = [ctx.fence]
+    check("vkResetFences", Gpu.reset_fences(ctx.api.reset_fences, ctx.device, 1, fences))?
+    let info = SubmitInfo { commands }
+    check("vkQueueSubmit", Gpu.queue_submit(ctx.api.queue_submit, ctx.queue, 1, info, ctx.fence))?
+    let result = Gpu.wait_for_fences(ctx.api.wait_for_fences, ctx.device, 1, fences, 1, 10000000000)
+    if result != 0 {
+        // Drain before caller-owned buffers and images can be released.
+        let _ = Gpu.device_wait_idle(ctx.api.device_wait_idle, ctx.device)
+        check("vkWaitForFences", result)?
+    }
+}
+
+// Own in creation order; unwind in reverse even on a failed allocation or wait.
+pub fn context_test(extensions: [Extension], layers: [Layer], inject: bool) needs { Loader, Discovery, Gpu, Storage, std.Unsafe, std.sys.Stdio } fails { LoaderError, std.sys.IoError } {
+    let session = open_session(extensions, layers)?
+    defer close_session(move session)
+    let choice = inspect(session.instance)?
+    let ctx = open_context(choice, inject)?
+    defer close_context(move ctx)
+    std.sys.Stdio.write_out("Logical device: graphics family ${choice.family}, queue 0\n")?
+    let staging = mapped_buffer(ctx, 1280 * 720 * 4, 3)?
+    defer close_buffer(ctx, move staging)
+    let target = rgba_image(ctx, 1280, 720, 17)?
+    defer close_image(ctx, move target)
+    let word = std.ffi.MutPtr.from_raw<u32>(staging.address)
+    word.write(305419896)
+    flush_host(ctx, staging)?
+    for i in 0..2 {
+        begin_commands(ctx)?
+        submit_and_wait(ctx)?
+        std.sys.Stdio.write_out("Empty submission ${i + 1}: fence signaled\n")?
+    }
+    invalidate_host(ctx, staging)?
+    if word.read() != 305419896 { fail LoaderError.MappingMismatch }
+    std.sys.Stdio.write_out("RGBA8 1280x720 bound; ${staging.size} bytes mapped, host readback OK\n")?
+}
+
+test "Vulkan queue, command and synchronization layouts" {
+    assert std.mem.size_of<QueueInfo>() == 40
+    assert std.mem.size_of<DeviceInfo>() == 72
+    assert std.mem.size_of<PoolInfo>() == 24
+    assert std.mem.size_of<CommandInfo>() == 32
+    assert std.mem.size_of<BeginInfo>() == 32
+    assert std.mem.size_of<FenceInfo>() == 24
+    assert std.mem.size_of<SubmitInfo>() == 72
+}

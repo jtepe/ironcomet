@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Sprite-only integration test: compare discovery with the pinned Lavapipe ICD.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+tools/check-bindings
+tools/lavapipe vulkaninfo --show-formats > "$tmp/ref"
+VK_LOADER_DEBUG=layer tools/lavapipe ./ironcomet --probe > "$tmp/report" 2> "$tmp/log"
+grep -q 'Insert instance layer "VK_LAYER_KHRONOS_validation"' "$tmp/log"
+grep -q 'Unloading layer library .*libVkLayer_khronos_validation.so' "$tmp/log"
+if grep -Ei 'VUID-|Validation Error|Vulkan debug:|ERROR:' "$tmp/report" "$tmp/log"; then exit 1; fi
+cat "$tmp/report"
+python3 - "$tmp" <<'PY'
+from pathlib import Path
+import re, sys
+root = Path(sys.argv[1])
+ref = (root / 'ref').read_text()
+report = (root / 'report').read_text()
+def field(key):
+    match = re.search(r'^\s*' + key + r'\s*=\s*(.+)$', ref, re.M)
+    if not match: sys.exit('Missing vulkaninfo field: ' + key)
+    return match[1].strip()
+def number(key): return int(field(key).split()[0].rstrip(':'), 0)
+def expect(line):
+    if line not in report.splitlines(): sys.exit('Expected probe line: ' + line)
+expect('Validation: true, debug utils: true')
+expect('Physical devices: 1')
+expect('Device: ' + field('deviceName'))
+api = field('apiVersion').split()[0]
+driver = int(re.search(r'\((\d+)\)', field('driverVersion'))[1])
+if field('deviceType') != 'PHYSICAL_DEVICE_TYPE_CPU': sys.exit('Expected CPU device')
+expect(f"  API: {api} driver={driver} vendor={number('vendorID')} id={number('deviceID')} type=4 Lavapipe=true")
+expect(f"  Limits: maxImageDimension2D={number('maxImageDimension2D')} maxPushConstantsSize={number('maxPushConstantsSize')}")
+flags = field('queueFlags')
+bits = sum(1 << i for i, name in enumerate(['GRAPHICS','COMPUTE','TRANSFER','SPARSE_BINDING']) if f'QUEUE_{name}_BIT' in flags)
+expect(f"  Queue 0: count={number('queueCount')} flags={bits} graphics=true")
+heap = re.search(r'memoryHeaps\[0\]:\s+size\s*= (\d+)', ref)[1]
+expect(f'  Heap 0: {heap} bytes, flags=1')
+expect(f"  Memory 0: heap={number('heapIndex')} flags={number('propertyFlags')} host-visible=true")
+optimal = ref.split('\n\tFORMAT_R8G8B8A8_UNORM\n', 1)[1].split('optimalTilingFeatures:', 1)[1].split('bufferFeatures:', 1)[0]
+for feature in ('SAMPLED_IMAGE', 'COLOR_ATTACHMENT', 'TRANSFER_SRC', 'TRANSFER_DST'):
+    if f'FORMAT_FEATURE_2_{feature}_BIT' not in optimal: sys.exit('Missing format feature: ' + feature)
+for use in ('color+transfer-src', 'sampled+transfer-dst'):
+    if not re.search('RGBA8 ' + re.escape(use) + r': max=\d+x\d+ single-sample 1280x720=true', report):
+        sys.exit('Missing RGBA8 support: ' + use)
+expect('  Headless candidate: true')
+PY
+# Exercise the callback without creating a validation violation.
+tools/lavapipe ./ironcomet --probe --test-debug > "$tmp/debug"
+grep -Fxq 'Iron Comet debug callback test' "$tmp/debug"
+mkdir "$tmp/no-layers"
+tools/lavapipe env VK_LAYER_PATH="$tmp/no-layers" ./ironcomet --probe > "$tmp/plain"
+grep -q '^Validation: false' "$tmp/plain"
+grep -q 'Headless candidate: true' "$tmp/plain"
+if tools/lavapipe env VK_DRIVER_FILES="$tmp/missing.json" ./ironcomet --probe > "$tmp/error" 2>&1; then
+    echo 'Probe unexpectedly succeeded without a driver' >&2; exit 1
+fi
+grep -q 'vkCreateInstance, result: -9' "$tmp/error"
+echo 'PASS: physical device, validation lifecycle, callback, optional layer and missing ICD'

@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# All rendering and TGA output are in Blood. The independent checker only
+# decodes the saved bytes, checks samples and makes a lossless PNG preview.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tools/build-shaders
+tools/check-context
+mkdir -p artifacts
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+for run in 1 2; do
+    log=$tmp/$run.log
+    if ! VK_LAYER_VALIDATE_SYNC=1 timeout 45s tools/lavapipe ./ironcomet --triangle "$tmp/$run.tga" > "$log" 2>&1 ||
+       ! grep -q '^Validation: true, debug utils: true' "$log" ||
+       grep -Eqi 'Vulkan debug:|VUID-|Validation (Error|Warning)|SYNC-HAZARD|ERROR:' "$log"; then
+        cat "$log" >&2; exit 1
+    fi
+done
+cmp "$tmp/1.tga" "$tmp/2.tga"
+python3 - "$tmp" <<'PY'
+from pathlib import Path
+import struct, sys, zlib
+folder = Path(sys.argv[1])
+file = (folder/'1.tga').read_bytes()
+w,h = 1280,720
+header = struct.pack('<BBB9xHHBB', 0,0,2,w,h,32,0x28)
+if file[:18] != header or len(file) != 18 + w*h*4:
+    sys.exit('Expected tightly packed 1280x720 top-left 32-bit TGA')
+bgra = file[18:]
+if bgra[3::4] != b'\xff' * (w*h): sys.exit('Expected opaque alpha')
+# Use multiple asymmetric samples to catch row, origin and channel mistakes.
+for x,y,expected in [(0,0,(9,14,31)),(1279,719,(9,14,31)),(640,698,(9,14,31)),
+                     (640,120,(244,55,103)),(320,600,(33,221,237)),
+                     (960,600,(244,181,35)),(640,360,(191,128,119))]:
+    at = 4*(w*y+x)
+    pixel = tuple(bgra[at:at+3][::-1])
+    if max(abs(a-b) for a,b in zip(pixel,expected)) > 1:
+        sys.exit(f'Pixel {x},{y}: got {pixel}, expected {expected}')
+    print(f'  ({x}, {y}) RGB {pixel}')
+# The shader triangle spans 58% of the width and 77% of the height.
+# Count sample centers per scanline, not continuous area: the fractional
+# last row alone would otherwise contribute almost 300 extra pixels.
+import math
+covered = w*h - bgra.count(bgra[:4])
+expected = 0
+for y in range(h):
+    t = (y + .5 - h*.10) / (h*.77)
+    if 0 <= t < 1:
+        half = w*.29*t
+        expected += math.ceil(w/2 + half - .5) - math.ceil(w/2 - half - .5)
+if abs(covered - expected) > 8: sys.exit(f'Unexpected coverage: {covered} vs {expected}')
+# PNG filter type 0, RGB8, original resolution. No image library required.
+def chunk(name, data):
+    return struct.pack('>I',len(data)) + name + data + struct.pack('>I',zlib.crc32(name+data))
+rgb = bytearray(3*w*h)
+for i in range(3): rgb[i::3] = bgra[2-i::4]
+rows = b''.join(b'\0' + rgb[y*3*w:(y+1)*3*w] for y in range(h))
+header = struct.pack('>IIBBBBB',w,h,8,2,0,0,0)
+png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR',header) + chunk(b'IDAT',zlib.compress(rows)) + chunk(b'IEND',b'')
+(folder/'preview.png').write_bytes(png)
+print(f'PASS: {covered} triangle pixels, identical captures, no validation diagnostics')
+PY
+mv "$tmp/1.tga" artifacts/triangle.tga
+mv "$tmp/preview.png" artifacts/triangle.png

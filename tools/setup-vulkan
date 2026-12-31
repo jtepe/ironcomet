@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Ubuntu 26.04 amd64 Sprite only. Extract packages without running maintainer scripts.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+prefix=$HOME/.local/opt/ironcomet-deps
+mkdir -p "$prefix"
+cd "$prefix"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export tmp
+xargs -P 5 -n 3 bash -euc '
+  url=$1 file=$tmp/$2 digest=$3
+  curl --retry 2 -fsSL --max-time 120 "$url" -o "$file" || { echo "Download failed: $url" >&2; exit 1; }
+  [[ $digest == SHA512:* ]]
+  printf "%s  %s\n" "${digest#SHA512:}" "$file" | sha512sum --check --quiet
+' _ < "$here/ubuntu-vulkan.lock"
+for file in "$tmp"/*.deb; do dpkg-deb -x "$file" .; done
+lib=$prefix/usr/lib/x86_64-linux-gnu
+# Ubuntu manifests can contain absolute system paths. Use local copies only.
+python3 - "$lib" <<'PY'
+from pathlib import Path
+import json,sys
+lib=Path(sys.argv[1])
+for directory,pattern,key in [('icd.d','*lvp*.json','ICD'),('explicit_layer.d','*khronos*validation*.json','layer')]:
+    path, = Path('usr/share/vulkan',directory).glob(pattern)
+    data=json.loads(path.read_text())
+    target=lib/Path(data[key]['library_path']).name
+    if not target.is_file(): raise FileNotFoundError(target)
+    data[key]['library_path']=str(target)
+    path.write_text(json.dumps(data,indent=2)+'\n')
+PY
+cp "$here/ubuntu-vulkan.lock" packages.lock

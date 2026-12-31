@@ -1,0 +1,153 @@
+namespace ironcomet.vk
+
+@repr(C) @derive(Copy)
+priv struct BufferInfo {
+    kind: u32 = 12, next: u64 = 0, flags: u32 = 0
+    size: u64, usage: u32, sharing: u32 = 0, families: u32 = 0, indices: u64 = 0
+}
+@repr(C)
+priv struct ImageInfo {
+    kind: u32 = 14, next: u64 = 0, flags: u32 = 0
+    dimension: u32 = 1, format: u32 = 37 // 2D RGBA8_UNORM
+    width: u32, height: u32, depth: u32 = 1
+    levels: u32 = 1, layers: u32 = 1, samples: u32 = 1
+    tiling: u32 = 0, usage: u32, sharing: u32 = 0
+    families: u32 = 0, indices: u64 = 0, layout: u32 = 0
+}
+@repr(C) @derive(Copy)
+priv struct Requirements { size: u64 = 0, alignment: u64 = 0, bits: u32 = 0 }
+@repr(C) @derive(Copy)
+priv struct AllocationInfo { kind: u32 = 5, next: u64 = 0, size: u64, index: u32 }
+@repr(C) @derive(Copy)
+priv struct MappedRange { kind: u32 = 6, next: u64 = 0, memory: u64, offset: u64 = 0, size: u64 = std.u64.MAX }
+
+pub extern service Storage {
+    fn create_buffer(device: u64, info: BufferInfo, allocator: u64, mut buffer: u64) -> i32 = "vkCreateBuffer"
+    fn destroy_buffer(device: u64, buffer: u64, allocator: u64) = "vkDestroyBuffer"
+    fn buffer_requirements(device: u64, buffer: u64, mut out: Requirements) = "vkGetBufferMemoryRequirements"
+    fn bind_buffer(device: u64, buffer: u64, memory: u64, offset: u64) -> i32 = "vkBindBufferMemory"
+    fn create_image(device: u64, info: ImageInfo, allocator: u64, mut image: u64) -> i32 = "vkCreateImage"
+    fn destroy_image(device: u64, image: u64, allocator: u64) = "vkDestroyImage"
+    fn image_requirements(device: u64, image: u64, mut out: Requirements) = "vkGetImageMemoryRequirements"
+    fn bind_image(device: u64, image: u64, memory: u64, offset: u64) -> i32 = "vkBindImageMemory"
+    fn allocate(device: u64, info: AllocationInfo, allocator: u64, mut memory: u64) -> i32 = "vkAllocateMemory"
+    fn release(device: u64, memory: u64, allocator: u64) = "vkFreeMemory"
+    fn map(device: u64, memory: u64, offset: u64, size: u64, flags: u32, mut address: u64) -> i32 = "vkMapMemory"
+    fn unmap(device: u64, memory: u64) = "vkUnmapMemory"
+    fn flush(device: u64, count: u32, ranges: MappedRange) -> i32 = "vkFlushMappedMemoryRanges"
+    fn invalidate(device: u64, count: u32, ranges: MappedRange) -> i32 = "vkInvalidateMappedMemoryRanges"
+}
+
+priv const HOST_VISIBLE: u32 = 2
+priv const HOST_COHERENT: u32 = 4
+priv const DEVICE_LOCAL: u32 = 1
+
+// Intersect resource compatibility with required flags before ranking. A
+// discrete GPU need not expose coherent staging or device-local host memory.
+priv fn memory_index(mem: Memory, bits: u32, required: u32, preferred: u32) -> u32 fails { LoaderError } {
+    if mem.type_count > 32 { fail LoaderError.InvalidCount(mem.type_count) }
+    let fallback: Option<u32> = .None
+    for i in 0..mem.type_count.to_u64() {
+        let flags = mem.types[i].flags
+        if (bits & (1 << i.to_u32())) == 0 || (flags & required) != required { continue }
+        if (flags & preferred) == preferred { return i.to_u32() }
+        if fallback is .None { fallback = .Some(i.to_u32()) }
+    }
+    let .Some(index) = fallback else { fail LoaderError.NoMemoryType }
+    index
+}
+
+priv fn allocate_memory(ctx: Context, req: Requirements, index: u32) -> u64 needs { Storage } fails { LoaderError } {
+    let memory: u64 = 0
+    let info = AllocationInfo { size: req.size, index }
+    check("vkAllocateMemory", Storage.allocate(ctx.device, info, 0, mut memory))?
+    memory
+}
+
+priv linear struct MappedBuffer { handle: u64, memory: u64, address: u64, size: u64, coherent: bool }
+priv linear struct Image { handle: u64, memory: u64 }
+
+priv fn mapped_buffer(ctx: Context, size: u64, usage: u32) -> MappedBuffer needs { Storage } fails { LoaderError } {
+    let handle: u64 = 0
+    check("vkCreateBuffer", Storage.create_buffer(ctx.device, BufferInfo { size, usage }, 0, mut handle))?
+    errdefer Storage.destroy_buffer(ctx.device, handle, 0)
+    let req = Requirements {}
+    Storage.buffer_requirements(ctx.device, handle, mut req)
+    let index = memory_index(ctx.memory, req.bits, HOST_VISIBLE, HOST_COHERENT)?
+    let memory = allocate_memory(ctx, req, index)?
+    errdefer Storage.release(ctx.device, memory, 0)
+    let address: u64 = 0
+    check("vkMapMemory", Storage.map(ctx.device, memory, 0, std.u64.MAX, 0, mut address))?
+    errdefer Storage.unmap(ctx.device, memory)
+    check("vkBindBufferMemory", Storage.bind_buffer(ctx.device, handle, memory, 0))?
+    let coherent = (ctx.memory.types[index.to_u64()].flags & HOST_COHERENT) != 0
+    MappedBuffer { handle, memory, address, size, coherent }
+}
+
+// Whole, dedicated mappings keep non-coherent atom alignment valid. Flush
+// after CPU writes; invalidate only after the GPU completion fence.
+priv fn flush_host(ctx: Context, buffer: MappedBuffer) needs { Storage } fails { LoaderError } {
+    if !buffer.coherent {
+        check("vkFlushMappedMemoryRanges", Storage.flush(ctx.device, 1, MappedRange { memory: buffer.memory }))?
+    }
+}
+
+priv fn invalidate_host(ctx: Context, buffer: MappedBuffer) needs { Storage } fails { LoaderError } {
+    if !buffer.coherent {
+        check("vkInvalidateMappedMemoryRanges", Storage.invalidate(ctx.device, 1, MappedRange { memory: buffer.memory }))?
+    }
+}
+
+priv fn close_buffer(ctx: Context, move buffer: MappedBuffer) needs { Storage } {
+    let MappedBuffer { handle, memory, .. } = move buffer
+    Storage.unmap(ctx.device, memory)
+    Storage.destroy_buffer(ctx.device, handle, 0)
+    Storage.release(ctx.device, memory, 0)
+}
+
+priv fn rgba_image(ctx: Context, width: u32, height: u32, usage: u32) -> Image needs { Storage } fails { LoaderError } {
+    let handle: u64 = 0
+    let info = ImageInfo { width, height, usage }
+    check("vkCreateImage", Storage.create_image(ctx.device, info, 0, mut handle))?
+    errdefer Storage.destroy_image(ctx.device, handle, 0)
+    let req = Requirements {}
+    Storage.image_requirements(ctx.device, handle, mut req)
+    let index = memory_index(ctx.memory, req.bits, 0, DEVICE_LOCAL)?
+    let memory = allocate_memory(ctx, req, index)?
+    errdefer Storage.release(ctx.device, memory, 0)
+    check("vkBindImageMemory", Storage.bind_image(ctx.device, handle, memory, 0))?
+    Image { handle, memory }
+}
+
+priv fn close_image(ctx: Context, move image: Image) needs { Storage } {
+    let Image { handle, memory } = move image
+    Storage.destroy_image(ctx.device, handle, 0)
+    Storage.release(ctx.device, memory, 0)
+}
+
+test "Vulkan resource LP64 layouts" {
+    assert std.mem.size_of<BufferInfo>() == 56
+    assert std.mem.size_of<ImageInfo>() == 88
+    assert std.mem.size_of<Requirements>() == 24
+    assert std.mem.size_of<AllocationInfo>() == 32
+    assert std.mem.size_of<MappedRange>() == 40
+}
+
+test "memory type compatibility, preference, fallback and rejection" {
+    let mem = Memory {}
+    mem.type_count = 3
+    mem.types[0].flags = DEVICE_LOCAL
+    mem.types[1].flags = HOST_VISIBLE
+    mem.types[2].flags = HOST_VISIBLE | HOST_COHERENT
+    assert memory_index(mem, 7, HOST_VISIBLE, HOST_COHERENT)? == 2
+    assert memory_index(mem, 3, HOST_VISIBLE, HOST_COHERENT)? == 1
+    assert memory_index(mem, 7, 0, DEVICE_LOCAL)? == 0
+    let rejected = try {
+        let _ = memory_index(mem, 1, HOST_VISIBLE, HOST_COHERENT)?
+        false
+    } catch {
+        LoaderError.NoMemoryType => true,
+        other => fail other,
+    }
+    assert rejected
+}

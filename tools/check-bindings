@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Cross-check the Blood ABI with the installed headers and an independent loader client.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+include=$HOME/.local/opt/ironcomet-deps/usr/include
+clang -I"$include" -Xclang -fdump-record-layouts-complete -fsyntax-only \
+    -x c -include vulkan/vulkan_core.h /dev/null > "$tmp/layouts"
+BLOOD_NO_VERDICT_CACHE=1 tools/lavapipe blood test --release
+tools/lavapipe blood build --release -o ironcomet
+tools/lavapipe ./ironcomet > "$tmp/blood"
+tools/lavapipe vulkaninfo --summary > "$tmp/reference"
+python3 - "$tmp" <<'PY'
+from pathlib import Path
+import re, sys
+root = Path(sys.argv[1])
+layouts = (root / 'layouts').read_text()
+for name, size, fields in [
+    ('VkExtensionProperties', 260, [(0, 'extensionName'), (256, 'specVersion')]),
+    ('VkLayerProperties', 520, [(0, 'layerName'), (256, 'specVersion'),
+                               (260, 'implementationVersion'), (264, 'description')]),
+]:
+    record = layouts.split('| struct ' + name + '\n', 1)[1].split('\n\n', 1)[0]
+    offsets = [(int(n), field) for n, field in re.findall(r'(?m)^\s*(\d+) \| +\S+ (\w+)$', record)]
+    if offsets != fields or f'[sizeof={size}, align=4]' not in record:
+        sys.exit(f'Unexpected Vulkan header layout: {name}\n{record}')
+    print(f'{name}: {size} bytes, alignment 4, field offsets verified')
+
+blood = (root / 'blood').read_text()
+ref = (root / 'reference').read_text()
+def compare(label, expected, actual):
+    if not expected or sorted(expected) != sorted(actual):
+        sys.exit(f'{label} mismatch: vulkaninfo={expected}, Blood={actual}')
+    print(f'{label}: {len(actual)} matching entries')
+
+version = re.search(r'Vulkan Instance Version: ([0-9.]+)', ref).group(1)
+if blood.splitlines()[0] != 'Vulkan loader: ' + version:
+    sys.exit('Loader version mismatch')
+print('Vulkan loader:', version)
+compare('Extensions', re.findall(r'(?m)^(VK_\w+) +: extension revision (\d+)$', ref),
+        re.findall(r'(?m)^  (VK_\w+) \(revision (\d+)\)$', blood))
+# Compare every field, including the description at the end of each 520-byte record.
+expected = [(name, api, impl, desc.strip()) for name, desc, api, impl in
+            re.findall(r'(?m)^(VK_LAYER_\w+) +(.+?) +([0-9.]+) +version (\d+)$', ref)]
+compare('Layers', expected, re.findall(r'(?m)^  (VK_LAYER_\w+) ([0-9.]+) \(version (\d+)\): (.*)$', blood))
+PY

@@ -1,0 +1,164 @@
+namespace ironcomet.vk
+
+@repr(C)
+pub struct Extension {
+    name: [u8; 256] = [0; 256]
+    spec_version: u32 = 0
+}
+
+@repr(C)
+pub struct Layer {
+    name: [u8; 256] = [0; 256]
+    spec_version: u32 = 0
+    implementation_version: u32 = 0
+    description: [u8; 256] = [0; 256]
+}
+
+// Borrowed handle value only. Ownership and destruction belong to the
+// instance creator, never to a global lookup or a copy of this token.
+@repr(transparent) @derive(Copy)
+pub struct Instance { priv raw: u64 }
+
+// Linux x86-64: null instance for global lookup, no retained pointers.
+pub extern service Loader {
+    fn lookup(instance: Option<Instance>, name: std.ffi.CStr) -> u64 = "vkGetInstanceProcAddr"
+    fn version(mut value: u32) -> i32 = "vkEnumerateInstanceVersion"
+    fn extension_count(layer: Option<std.ffi.CStr>, mut count: u32, null_out: Option<std.ffi.MutPtr<Extension>>) -> i32 = "vkEnumerateInstanceExtensionProperties"
+    fn layer_count(mut count: u32, null_out: Option<std.ffi.MutPtr<Layer>>) -> i32 = "vkEnumerateInstanceLayerProperties"
+    @indirect fn read_version(fp: u64, mut value: u32) -> i32
+    @indirect fn read_extensions(fp: u64, layer: Option<std.ffi.CStr>, mut count: u32, @ptr mut out: [Extension]) -> i32
+    @indirect fn read_layers(fp: u64, mut count: u32, @ptr mut out: [Layer]) -> i32
+}
+
+@derive(Show)
+pub enum LoaderError {
+    MissingFunction(str)
+    Vulkan { operation: str, result: i32 }
+    VersionMismatch
+    InvalidCount(u32)
+    EnumerationUnstable
+    AllocationFailed
+    NoPhysicalDevices
+    NoSuitableDevice
+    InvalidHandle
+    NoMemoryType
+    InjectedAfterFence
+    MappingMismatch
+    InvalidShader(str)
+    ScratchOverflow
+}
+
+priv fn check(operation: str, result: i32) fails { LoaderError } {
+    if result != 0 { fail LoaderError.Vulkan { operation: operation.clone(), result } }
+}
+
+priv fn resolve(name: std.ffi.CStr) -> u64 needs { Loader } fails { LoaderError } {
+    let fp = Loader.lookup(.None, name)
+    if fp == 0 { fail LoaderError.MissingFunction(name.to_str() ?? "<invalid name>") }
+    fp
+}
+
+pub fn version_text(value: u32) -> str {
+    "${(value >> 22) & 127}.${(value >> 12) & 1023}.${value & 4095}"
+}
+
+pub fn version() -> u32 needs { Loader, std.Unsafe } fails { LoaderError } {
+    let fp = resolve(c"vkEnumerateInstanceVersion")?
+    let direct: u32 = 0
+    let indirect: u32 = 0
+    check("direct version", Loader.version(mut direct))?
+    check("indirect version", Loader.read_version(fp, mut indirect))?
+    if direct != indirect { fail LoaderError.VersionMismatch }
+    direct
+}
+
+pub fn text(field: [u8]) -> str {
+    let end = field.find_byte(0, field.len(), 0)
+    std.text.from_utf8_lossy(field[..end])
+}
+
+// Count is queried directly; the matching fill uses global dispatch. The
+// caller owns each vector. No reallocations or retained pointers during FFI.
+priv const INCOMPLETE: i32 = 5
+
+pub fn extensions() -> Vec<Extension> needs { Loader, std.Unsafe } fails { LoaderError } {
+    let fp = resolve(c"vkEnumerateInstanceExtensionProperties")?
+    for _ in 0..4 {
+        let count: u32 = 0
+        check("extension count", Loader.extension_count(.None, mut count, .None))?
+        if count == 0 { return [] }
+        if count > 65536 { fail LoaderError.InvalidCount(count) }
+        let items = Vec.filled(count.to_u64(), Extension {})
+        let status = Loader.read_extensions(fp, .None, mut count, mut items)
+        if status == INCOMPLETE { continue }
+        check("extension fill", status)?
+        if count.to_u64() > items.len() { fail LoaderError.InvalidCount(count) }
+        items.truncate(count.to_u64())
+        return move items
+    }
+    fail LoaderError.EnumerationUnstable
+}
+
+pub fn layers() -> Vec<Layer> needs { Loader, std.Unsafe } fails { LoaderError } {
+    let fp = resolve(c"vkEnumerateInstanceLayerProperties")?
+    for _ in 0..4 {
+        let count: u32 = 0
+        check("layer count", Loader.layer_count(mut count, .None))?
+        if count == 0 { return [] }
+        if count > 65536 { fail LoaderError.InvalidCount(count) }
+        let items = Vec.filled(count.to_u64(), Layer {})
+        let status = Loader.read_layers(fp, mut count, mut items)
+        if status == INCOMPLETE { continue }
+        check("layer fill", status)?
+        if count.to_u64() > items.len() { fail LoaderError.InvalidCount(count) }
+        items.truncate(count.to_u64())
+        return move items
+    }
+    fail LoaderError.EnumerationUnstable
+}
+
+test "Vulkan header layouts on Linux x86-64" {
+    assert std.mem.size_of<Extension>() == 260
+    assert std.mem.align_of<Extension>() == 4
+    assert std.mem.size_of<Layer>() == 520
+    assert std.mem.align_of<Layer>() == 4
+    assert std.mem.size_of<Instance>() == 8
+    assert std.mem.align_of<Instance>() == 8
+}
+
+test "unknown global entry cannot be dispatched" {
+    provide { std.Unsafe, Loader } {
+        let missing = try {
+            let _ = resolve(c"vkIronCometDoesNotExist")?
+            false
+        } catch {
+            LoaderError.MissingFunction(_) => true,
+            other => fail other,
+        }
+        assert missing
+    }
+}
+
+test "loader version agrees across both call paths" {
+    provide { std.Unsafe, Loader } {
+        assert version()? >= 4194304
+    }
+}
+
+test "bounded names and packed Vulkan versions" {
+    assert text(b"abc") == "abc"
+    assert text([65, 0, 66]) == "A"
+    assert version_text(4211029) == "1.4.341"
+}
+
+test "negative Vulkan results preserve the operation and code" {
+    let rejected = try {
+        check("enumerate", -3)?
+        false
+    } catch {
+        LoaderError.Vulkan { operation, result } => operation == "enumerate" && result == -3,
+        other => fail other,
+    }
+    assert rejected
+}
+

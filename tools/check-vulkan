@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+run=$(cd "$(dirname "$0")" && pwd)/lavapipe
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+layer=VK_LAYER_KHRONOS_validation
+VK_LOADER_DEBUG=layer VK_INSTANCE_LAYERS=$layer "$run" vulkaninfo --summary >"$tmp/summary" 2>"$tmp/log" || { cat "$tmp/log" >&2; exit 1; }
+grep -E 'Instance Version|apiVersion|deviceName|driverInfo|KHRONOS_validation' "$tmp/summary"
+grep -F "Inserted device layer \"$layer\"" "$tmp/log" || { cat "$tmp/log" >&2; exit 1; }
+if grep -Ei 'validation error|ERROR:|VUID-' "$tmp/log"; then exit 1; fi
+grep -q PHYSICAL_DEVICE_TYPE_CPU "$tmp/summary"
+grep -q DRIVER_ID_MESA_LLVMPIPE "$tmp/summary"
+"$run" vulkaninfo >"$tmp/info"
+grep -A5 -F 'queueProperties[0]:' "$tmp/info" >"$tmp/queue"
+grep -E 'queueCount *= [1-9]|queueFlags' "$tmp/queue"
+grep -qE 'queueCount *= [1-9]' "$tmp/queue"
+grep -q QUEUE_GRAPHICS_BIT "$tmp/queue"
+printf '%s\n' '#version 450' 'void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }' >"$tmp/smoke.vert"
+"$run" glslangValidator -V --target-env vulkan1.0 "$tmp/smoke.vert" -o "$tmp/smoke.spv"
+"$run" spirv-val --target-env vulkan1.0 "$tmp/smoke.spv"
+echo 'PASS: Lavapipe, graphics queue, validation layer and shader toolchain'

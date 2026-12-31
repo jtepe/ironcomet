@@ -1,0 +1,205 @@
+namespace ironcomet.vk
+
+// Vulkan 1.0 LP64 structures. Pointer and handle fields are 64-bit slots.
+// Defaults: RGBA8_UNORM, single sample, no depth, fixed viewport, triangle list.
+@repr(C)
+priv struct ViewInfo {
+    kind: u32 = 15, next: u64 = 0, flags: u32 = 0
+    image: u64, view_type: u32 = 1, format: u32 = 37
+    components: [u32; 4] = [0; 4]
+    aspect: u32 = 1, base_level: u32 = 0, levels: u32 = 1, base_layer: u32 = 0, layers: u32 = 1
+}
+
+@repr(C) @derive(Copy)
+priv struct ModuleInfo {
+    kind: u32 = 16, next: u64 = 0, flags: u32 = 0
+    code_size: u64, code: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct StageInfo {
+    kind: u32 = 18, next: u64 = 0, flags: u32 = 0
+    stage: u32, module: u64, name: u64, specialization: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct VertexInput {
+    kind: u32 = 19, next: u64 = 0, flags: u32 = 0
+    binding_count: u32 = 0, bindings: u64 = 0, attribute_count: u32 = 0, attributes: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct Assembly {
+    kind: u32 = 20, next: u64 = 0, flags: u32 = 0
+    topology: u32 = 3, restart: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct Viewport {
+    x: f32 = 0.0, y: f32 = 0.0, width: f32, height: f32, min_depth: f32 = 0.0, max_depth: f32 = 1.0
+}
+
+@repr(C) @derive(Copy)
+priv struct Rect {
+    x: i32 = 0, y: i32 = 0, width: u32, height: u32
+}
+
+@repr(C) @derive(Copy)
+priv struct ViewportInfo {
+    kind: u32 = 22, next: u64 = 0, flags: u32 = 0
+    viewport_count: u32 = 1, viewports: u64, scissor_count: u32 = 1, scissors: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct Raster {
+    kind: u32 = 23, next: u64 = 0, flags: u32 = 0
+    clamp_depth: u32 = 0, discard_raster: u32 = 0, polygon: u32 = 0, cull: u32 = 0, front: u32 = 0
+    bias_enabled: u32 = 0, bias: f32 = 0.0, clamp_bias: f32 = 0.0, slope: f32 = 0.0, line_width: f32 = 1.0
+}
+
+@repr(C) @derive(Copy)
+priv struct Sampling {
+    kind: u32 = 24, next: u64 = 0, flags: u32 = 0
+    samples: u32 = 1, shading: u32 = 0, minimum: f32 = 0.0, mask: u64 = 0, coverage: u32 = 0, alpha_one: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct BlendAttachment {
+    enable: u32 = 0, src_color: u32 = 0, dst_color: u32 = 0, color_op: u32 = 0
+    src_alpha: u32 = 0, dst_alpha: u32 = 0, alpha_op: u32 = 0, write_mask: u32 = 15
+}
+
+@repr(C) @derive(Copy)
+priv struct BlendInfo {
+    kind: u32 = 26, next: u64 = 0, flags: u32 = 0
+    logic_enabled: u32 = 0, logic_op: u32 = 0, count: u32 = 1, attachments: u64, constants: [f32; 4] = [0.0; 4]
+}
+
+@repr(C)
+priv struct PipelineInfo {
+    kind: u32 = 28, next: u64 = 0, flags: u32 = 0
+    stage_count: u32 = 2, stages: u64, vertex_input: u64, assembly: u64, tessellation: u64 = 0
+    viewport: u64, raster: u64, sampling: u64, depth: u64 = 0, blend: u64, dynamic_state: u64 = 0
+    layout: u64, render_pass: u64, subpass: u32 = 0, base: u64 = 0, base_index: i32 = -1
+}
+
+@repr(C) @derive(Copy)
+priv struct LayoutInfo {
+    kind: u32 = 30, next: u64 = 0, flags: u32 = 0
+    set_count: u32 = 0, sets: u64 = 0, push_count: u32 = 0, ranges: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct FramebufferInfo {
+    kind: u32 = 37, next: u64 = 0, flags: u32 = 0
+    render_pass: u64, count: u32 = 1, attachments: u64, width: u32, height: u32, layers: u32 = 1
+}
+
+// Clear and store; transition UNDEFINED -> color attachment -> TRANSFER_SRC_OPTIMAL.
+@repr(C) @derive(Copy)
+priv struct Attachment {
+    flags: u32 = 0, format: u32 = 37, samples: u32 = 1, load_op: u32 = 1, store_op: u32 = 0
+    stencil_load: u32 = 2, stencil_store: u32 = 1, initial_layout: u32 = 0, final_layout: u32 = 6
+}
+
+@repr(C) @derive(Copy)
+priv struct AttachmentRef {
+    index: u32 = 0, layout: u32 = 2
+}
+
+// One graphics subpass, one color attachment.
+@repr(C) @derive(Copy)
+priv struct Subpass {
+    flags: u32 = 0, bind_point: u32 = 0, input_count: u32 = 0, inputs: u64 = 0
+    color_count: u32 = 1, colors: u64, resolves: u64 = 0, depth: u64 = 0
+    preserve_count: u32 = 0, preserves: u64 = 0
+}
+
+// Subpass 0 -> external: color attachment writes precede transfer reads.
+@repr(C) @derive(Copy)
+priv struct Dependency {
+    source: u32 = 0, destination: u32 = std.u32.MAX, src_stage: u32 = 1024, dst_stage: u32 = 4096
+    src_access: u32 = 256, dst_access: u32 = 2048, flags: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct PassInfo {
+    kind: u32 = 38, next: u64 = 0, flags: u32 = 0
+    count: u32 = 1, attachments: u64, subpass_count: u32 = 1, subpasses: u64
+    dependency_count: u32 = 1, dependencies: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct PassBegin {
+    kind: u32 = 43, next: u64 = 0
+    render_pass: u64, framebuffer: u64, area: Rect, clear_count: u32 = 1, clears: u64
+}
+
+// Float member of the VkClearValue union.
+@repr(C) @derive(Copy)
+priv struct ClearColor {
+    red: f32, green: f32, blue: f32, alpha: f32 = 1.0
+}
+
+// Tightly packed, one color layer.
+@repr(C) @derive(Copy)
+priv struct ImageCopy {
+    offset: u64 = 0, row_length: u32 = 0, image_height: u32 = 0
+    aspect: u32 = 1, level: u32 = 0, base_layer: u32 = 0, layers: u32 = 1
+    x: i32 = 0, y: i32 = 0, z: i32 = 0, width: u32, height: u32, depth: u32 = 1
+}
+
+// TRANSFER_WRITE -> HOST_READ, after copying the image to the staging buffer.
+@repr(C) @derive(Copy)
+priv struct HostBarrier {
+    kind: u32 = 46, next: u64 = 0
+    src_access: u32 = 4096, dst_access: u32 = 8192
+}
+
+pub extern service Graphics {
+    fn create_image_view(device: u64, info: ViewInfo, allocator: u64, mut handle: u64) -> i32 = "vkCreateImageView"
+    fn destroy_image_view(device: u64, handle: u64, allocator: u64) = "vkDestroyImageView"
+    fn create_render_pass(device: u64, info: PassInfo, allocator: u64, mut handle: u64) -> i32 = "vkCreateRenderPass"
+    fn destroy_render_pass(device: u64, handle: u64, allocator: u64) = "vkDestroyRenderPass"
+    fn create_framebuffer(device: u64, info: FramebufferInfo, allocator: u64, mut handle: u64) -> i32 = "vkCreateFramebuffer"
+    fn destroy_framebuffer(device: u64, handle: u64, allocator: u64) = "vkDestroyFramebuffer"
+    fn create_shader_module(device: u64, info: ModuleInfo, allocator: u64, mut handle: u64) -> i32 = "vkCreateShaderModule"
+    fn destroy_shader_module(device: u64, handle: u64, allocator: u64) = "vkDestroyShaderModule"
+    fn create_pipeline_layout(device: u64, info: LayoutInfo, allocator: u64, mut handle: u64) -> i32 = "vkCreatePipelineLayout"
+    fn destroy_pipeline_layout(device: u64, handle: u64, allocator: u64) = "vkDestroyPipelineLayout"
+    fn create_pipeline(device: u64, cache: u64, count: u32, info: PipelineInfo, allocator: u64, mut handle: u64) -> i32 = "vkCreateGraphicsPipelines"
+    fn destroy_pipeline(device: u64, handle: u64, allocator: u64) = "vkDestroyPipeline"
+    fn cmd_begin_render_pass(command: u64, info: PassBegin, contents: u32) = "vkCmdBeginRenderPass"
+    fn cmd_bind_pipeline(command: u64, point: u32, pipeline: u64) = "vkCmdBindPipeline"
+    fn cmd_draw(command: u64, vertices: u32, instances: u32, first_vertex: u32, first_instance: u32) = "vkCmdDraw"
+    fn cmd_end_render_pass(command: u64) = "vkCmdEndRenderPass"
+    fn cmd_copy_image_to_buffer(command: u64, image: u64, layout: u32, buffer: u64, count: u32, copy_info: ImageCopy) = "vkCmdCopyImageToBuffer"
+    fn cmd_pipeline_barrier(command: u64, src: u32, dst: u32, flags: u32, count: u32, barrier: HostBarrier, buffer_count: u32, buffers: u64, image_count: u32, images: u64) = "vkCmdPipelineBarrier"
+}
+
+test "Vulkan offscreen pipeline LP64 layouts" {
+    assert std.mem.size_of<ViewInfo>() == 80
+    assert std.mem.size_of<ModuleInfo>() == 40
+    assert std.mem.size_of<StageInfo>() == 48
+    assert std.mem.size_of<VertexInput>() == 48
+    assert std.mem.size_of<Assembly>() == 32
+    assert std.mem.size_of<Viewport>() == 24
+    assert std.mem.size_of<Rect>() == 16
+    assert std.mem.size_of<ViewportInfo>() == 48
+    assert std.mem.size_of<Raster>() == 64
+    assert std.mem.size_of<Sampling>() == 48
+    assert std.mem.size_of<BlendAttachment>() == 32
+    assert std.mem.size_of<BlendInfo>() == 56
+    assert std.mem.size_of<PipelineInfo>() == 144
+    assert std.mem.size_of<LayoutInfo>() == 48
+    assert std.mem.size_of<FramebufferInfo>() == 64
+    assert std.mem.size_of<Attachment>() == 36
+    assert std.mem.size_of<AttachmentRef>() == 8
+    assert std.mem.size_of<Subpass>() == 72
+    assert std.mem.size_of<Dependency>() == 28
+    assert std.mem.size_of<PassInfo>() == 64
+    assert std.mem.size_of<PassBegin>() == 64
+    assert std.mem.size_of<ClearColor>() == 16
+    assert std.mem.size_of<ImageCopy>() == 56
+    assert std.mem.size_of<HostBarrier>() == 24
+}

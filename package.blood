@@ -1,0 +1,27 @@
+Package {
+    name: "ironcomet"
+    version: "0.1.0"
+    entry: "ironcomet.main"
+    ffi: Ffi {
+        symbols: ["vkGetInstanceProcAddr", "vkEnumerateInstanceVersion", "vkEnumerateInstanceExtensionProperties", "vkEnumerateInstanceLayerProperties", "@indirect",
+            "vkCreateInstance", "vkDestroyInstance", "vkEnumeratePhysicalDevices",
+            "vkGetPhysicalDeviceProperties", "vkGetPhysicalDeviceMemoryProperties",
+            "vkGetPhysicalDeviceQueueFamilyProperties", "vkGetPhysicalDeviceImageFormatProperties",
+            "vkCreateDevice", "vkDestroyDevice", "vkGetDeviceProcAddr",
+            "vkCreateBuffer", "vkDestroyBuffer", "vkGetBufferMemoryRequirements", "vkBindBufferMemory",
+            "vkCreateImage", "vkDestroyImage", "vkGetImageMemoryRequirements", "vkBindImageMemory",
+            "vkAllocateMemory", "vkFreeMemory", "vkMapMemory", "vkUnmapMemory",
+            "vkFlushMappedMemoryRanges", "vkInvalidateMappedMemoryRanges",
+            "vkCreateImageView", "vkDestroyImageView",
+            "vkCreateRenderPass", "vkDestroyRenderPass",
+            "vkCreateFramebuffer", "vkDestroyFramebuffer",
+            "vkCreateShaderModule", "vkDestroyShaderModule",
+            "vkCreatePipelineLayout", "vkDestroyPipelineLayout",
+            "vkCreateGraphicsPipelines", "vkDestroyPipeline",
+            "vkCmdBeginRenderPass", "vkCmdBindPipeline",
+            "vkCmdDraw", "vkCmdEndRenderPass",
+            "vkCmdCopyImageToBuffer", "vkCmdPipelineBarrier",
+            "malloc", "free", "puts", "ironcomet_debug"]
+        linux: Link { libs: ["vulkan"] }
+    }
+}

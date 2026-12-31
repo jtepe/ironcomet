@@ -1,0 +1,339 @@
+namespace ironcomet.vk
+
+// Vulkan 1.0, Linux LP64. No surface, device, or presentation extension required.
+@repr(C) @derive(Copy)
+priv struct InstanceInfo {
+    kind: u32 = 1
+    next: u64 = 0
+    flags: u32 = 0
+    application: u64 = 0
+    layer_count: u32 = 0
+    layer_names: u64 = 0
+    extension_count: u32 = 0
+    extension_names: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct DebugInfo {
+    kind: u32 = 1000128004
+    next: u64 = 0
+    flags: u32 = 0
+    severity: u32 = 4352 // warning | error
+    kinds: u32 = 7 // general | validation | performance
+    callback: u64
+    user: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct MessagePrefix {
+    kind: u32
+    next: u64
+    flags: u32
+    id_name: u64
+    id: i32
+    message: u64
+}
+
+@repr(C)
+priv struct DebugMessage {
+    prefix: MessagePrefix
+    // Three empty count/pointer pairs: labels, command buffers, objects.
+    empty: [u64; 6] = [0; 6]
+}
+
+// Keep the validation callback synchronous. The message is borrowed from Vulkan.
+priv extern service Log {
+    fn puts(message: u64) -> i32 = "puts"
+}
+
+@c_fn("ironcomet_debug")
+priv fn debug_message(_severity: u32, _kinds: u32, data: u64, _user: u64) -> u32 {
+    provide { std.Unsafe, Log } {
+        let message = std.ffi.Ptr.from_raw<MessagePrefix>(data).read().message
+        let _ = Log.puts(std.ffi.CStr.as_ptr(c"Vulkan debug:"))
+        let _ = Log.puts(message)
+    }
+    0
+}
+
+// Only expose the limits used here. The remaining output bytes must still be
+// present: VkPhysicalDeviceProperties is 824 bytes with limits at offset 296.
+@repr(C)
+priv struct Properties {
+    api: u32 = 0
+    driver: u32 = 0
+    vendor: u32 = 0
+    device_id: u32 = 0
+    kind: u32 = 0
+    name: [u8; 256] = [0; 256]
+    uuid: [u8; 16] = [0; 16]
+    padding: u32 = 0
+    max_1d: u32 = 0
+    max_2d: u32 = 0
+    other_limits: [u32; 6] = [0; 6]
+    push_bytes: u32 = 0
+    max_allocations: u32 = 0
+    tail: [u64; 61] = [0; 61]
+}
+
+@repr(C) @derive(Copy)
+priv struct QueueFamily {
+    flags: u32 = 0
+    count: u32 = 0
+    timestamp_bits: u32 = 0
+    granularity: [u32; 3] = [0; 3]
+}
+
+@repr(C) @derive(Copy)
+priv struct MemoryType { flags: u32 = 0, heap: u32 = 0 }
+@repr(C) @derive(Copy)
+priv struct Heap { size: u64 = 0, flags: u32 = 0 }
+@repr(C)
+priv struct Memory {
+    type_count: u32 = 0
+    types: [MemoryType; 32] = [MemoryType {}; 32]
+    heap_count: u32 = 0
+    heaps: [Heap; 16] = [Heap {}; 16]
+}
+
+@repr(C) @derive(Copy)
+priv struct ImageLimits {
+    width: u32 = 0
+    height: u32 = 0
+    depth: u32 = 0
+    levels: u32 = 0
+    layers: u32 = 0
+    samples: u32 = 0
+    max_bytes: u64 = 0
+}
+
+pub extern service Discovery {
+    fn allocate(bytes: u64) -> u64 = "malloc"
+    fn release(address: u64) = "free"
+    @c_symbol("ironcomet_debug") fn callback() -> std.ffi.CFn<fn(u32, u32, u64, u64) -> u32>
+    fn create(info: InstanceInfo, allocator: u64, mut instance: u64) -> i32 = "vkCreateInstance"
+    fn destroy(instance: Instance, allocator: u64) = "vkDestroyInstance"
+    @indirect fn create_debug(fp: u64, instance: Instance, info: DebugInfo, allocator: u64, mut messenger: u64) -> i32
+    @indirect fn submit_debug(fp: u64, instance: Instance, severity: u32, kinds: u32, data: DebugMessage)
+    @indirect fn destroy_debug(fp: u64, instance: Instance, messenger: u64, allocator: u64)
+    fn count(instance: Instance, mut count: u32, null_out: u64) -> i32 = "vkEnumeratePhysicalDevices"
+    @indirect fn devices(fp: u64, instance: Instance, mut count: u32, @ptr mut out: [u64]) -> i32
+    fn properties(device: u64, mut out: Properties) = "vkGetPhysicalDeviceProperties"
+    fn memory(device: u64, mut out: Memory) = "vkGetPhysicalDeviceMemoryProperties"
+    fn queue_count(device: u64, mut count: u32, null_out: u64) = "vkGetPhysicalDeviceQueueFamilyProperties"
+    @indirect fn queues(fp: u64, device: u64, mut count: u32, @ptr mut out: [QueueFamily])
+    fn image(device: u64, format: u32, kind: u32, tiling: u32, usage: u32, flags: u32, mut out: ImageLimits) -> i32 = "vkGetPhysicalDeviceImageFormatProperties"
+}
+
+priv fn entry(instance: Instance, name: std.ffi.CStr) -> u64 needs { Loader } fails { LoaderError } {
+    let fp = Loader.lookup(.Some(instance), name)
+    if fp == 0 { fail LoaderError.MissingFunction(name.to_str() ?? "<invalid name>") }
+    fp
+}
+
+priv fn open_instance(validation: bool, debug: bool) -> Instance needs { Discovery, std.Unsafe } fails { LoaderError } {
+    // Two aligned const char* slots. VkCreateInstance borrows them only for
+    // the call; string literals have static lifetime. Never retain on failure.
+    let names = Discovery.allocate(16)
+    if names == 0 { fail LoaderError.AllocationFailed }
+    defer Discovery.release(names)
+    let slots = std.ffi.MutPtr.from_raw<u64>(names)
+    let info = InstanceInfo {}
+    if validation {
+        slots.write(std.ffi.CStr.as_ptr(c"VK_LAYER_KHRONOS_validation"))
+        info.layer_count = 1
+        info.layer_names = names
+    }
+    if debug {
+        slots.write_at(1, std.ffi.CStr.as_ptr(c"VK_EXT_debug_utils"))
+        info.extension_count = 1
+        info.extension_names = names + 8
+    }
+    let raw: u64 = 0
+    check("vkCreateInstance", Discovery.create(info, 0, mut raw))?
+    if raw == 0 { fail LoaderError.InvalidHandle }
+    Instance { raw }
+}
+
+// Session owns the instance and optional debug messenger. Any device must be
+// closed before close_session; physical device handles are borrowed.
+priv linear struct Session {
+    instance: Instance
+    messenger: u64 = 0
+    destroy_debug: u64 = 0
+}
+
+priv fn close_session(move session: Session) needs { Discovery, std.Unsafe } {
+    let Session { instance, messenger, destroy_debug } = move session
+    if messenger != 0 {
+        Discovery.destroy_debug(destroy_debug, instance, messenger, 0)
+    }
+    Discovery.destroy(instance, 0)
+}
+
+priv fn open_session(extensions: [Extension], layers: [Layer]) -> Session needs { Discovery, Loader, std.Unsafe, std.sys.Stdio } fails { LoaderError, std.sys.IoError } {
+    let validation = false
+    let debug = false
+    for layer in layers { if text(layer.name) == "VK_LAYER_KHRONOS_validation" { validation = true } }
+    for extension in extensions { if text(extension.name) == "VK_EXT_debug_utils" { debug = true } }
+    let instance = open_instance(validation, debug)?
+    errdefer Discovery.destroy(instance, 0)
+    std.sys.Stdio.write_out("Validation: $validation, debug utils: $debug\n")?
+    if debug {
+        let create = entry(instance, c"vkCreateDebugUtilsMessengerEXT")?
+        let destroy = entry(instance, c"vkDestroyDebugUtilsMessengerEXT")?
+        let info = DebugInfo { callback: Discovery.callback().raw() }
+        let messenger: u64 = 0
+        check("create debug messenger", Discovery.create_debug(create, instance, info, 0, mut messenger))?
+        return Session { instance, messenger, destroy_debug: destroy }
+    }
+    Session { instance }
+}
+
+pub fn probe(extensions: [Extension], layers: [Layer], debug_test: bool) needs { Discovery, Loader, std.Unsafe, std.sys.Stdio } fails { LoaderError, std.sys.IoError } {
+    let session = open_session(extensions, layers)?
+    defer close_session(move session)
+    let instance = session.instance
+    if session.messenger != 0 && debug_test {
+        // Exercise the callback without deliberately violating any Vulkan rules.
+        let submit = entry(instance, c"vkSubmitDebugUtilsMessageEXT")?
+        let prefix = MessagePrefix {
+            kind: 1000128003, next: 0, flags: 0, id_name: 0, id: 0,
+            message: std.ffi.CStr.as_ptr(c"Iron Comet debug callback test")
+        }
+        Discovery.submit_debug(submit, instance, 256, 1, DebugMessage { prefix })
+    }
+    let _ = inspect(instance)?
+}
+
+priv fn enumerate(instance: Instance) -> Vec<u64> needs { Discovery, Loader, std.Unsafe } fails { LoaderError } {
+    let fp = entry(instance, c"vkEnumeratePhysicalDevices")?
+    for _ in 0..4 {
+        let count: u32 = 0
+        check("count devices", Discovery.count(instance, mut count, 0))?
+        if count == 0 { fail LoaderError.NoPhysicalDevices }
+        if count > 65536 { fail LoaderError.InvalidCount(count) }
+        let devices: Vec<u64> = Vec.filled(count.to_u64(), 0)
+        let status = Discovery.devices(fp, instance, mut count, mut devices)
+        if status == INCOMPLETE { continue }
+        check("vkEnumeratePhysicalDevices", status)?
+        if count == 0 { fail LoaderError.NoPhysicalDevices }
+        if count.to_u64() > devices.len() { fail LoaderError.InvalidCount(count) }
+        devices.truncate(count.to_u64())
+        return move devices
+    }
+    fail LoaderError.EnumerationUnstable
+}
+
+priv fn queue_families(instance: Instance, device: u64) -> Vec<QueueFamily> needs { Discovery, Loader, std.Unsafe } fails { LoaderError } {
+    let fp = entry(instance, c"vkGetPhysicalDeviceQueueFamilyProperties")?
+    let count: u32 = 0
+    Discovery.queue_count(device, mut count, 0)
+    if count == 0 || count > 65536 { fail LoaderError.InvalidCount(count) }
+    let queues = Vec.filled(count.to_u64(), QueueFamily {})
+    Discovery.queues(fp, device, mut count, mut queues)
+    if count.to_u64() > queues.len() { fail LoaderError.InvalidCount(count) }
+    queues.truncate(count.to_u64())
+    move queues
+}
+
+priv fn describe_memory(device: u64) -> bool needs { Discovery, std.sys.Stdio } fails { LoaderError, std.sys.IoError } {
+    let mem = Memory {}
+    Discovery.memory(device, mut mem)
+    if mem.type_count > 32 { fail LoaderError.InvalidCount(mem.type_count) }
+    if mem.heap_count > 16 { fail LoaderError.InvalidCount(mem.heap_count) }
+    for i in 0..mem.heap_count.to_u64() {
+        let heap = mem.heaps[i]
+        std.sys.Stdio.write_out("  Heap $i: ${heap.size} bytes, flags=${heap.flags}\n")?
+    }
+    let visible = false
+    for i in 0..mem.type_count.to_u64() {
+        let t = mem.types[i]
+        if t.heap >= mem.heap_count { fail LoaderError.InvalidCount(t.heap) }
+        let host = (t.flags & 2) != 0
+        visible = visible || host
+        std.sys.Stdio.write_out("  Memory $i: heap=${t.heap} flags=${t.flags} host-visible=$host\n")?
+    }
+    visible
+}
+
+// Query the actual combinations, not just individual format feature bits.
+// RGBA8_UNORM, 2D, optimal tiling, no creation flags, one sample.
+priv fn rgba8(device: u64, usage: u32, label: str) -> bool needs { Discovery, std.sys.Stdio } fails { LoaderError, std.sys.IoError } {
+    let limits = ImageLimits {}
+    let status = Discovery.image(device, 37, 1, 0, usage, 0, mut limits)
+    if status == -11 {
+        std.sys.Stdio.write_out("  RGBA8 $label: unsupported (VK_ERROR_FORMAT_NOT_SUPPORTED)\n")?
+        return false
+    }
+    check("vkGetPhysicalDeviceImageFormatProperties", status)?
+    let supported = limits.width >= 1280 && limits.height >= 720 && (limits.samples & 1) != 0
+    std.sys.Stdio.write_out("  RGBA8 $label: max=${limits.width}x${limits.height} single-sample 1280x720=$supported\n")?
+    supported
+}
+
+priv fn is_lavapipe(kind: u32, vendor: u32, name: str) -> bool {
+    kind == 4 && vendor == 65541 && name.starts_with("llvmpipe")
+}
+
+@derive(Copy)
+priv struct HeadlessChoice { physical: u64, family: u32 }
+
+// No surface is involved here. A Wayland selection must check presentation
+// support against the surface before choosing queue families.
+priv fn inspect(instance: Instance) -> HeadlessChoice needs { Discovery, Loader, std.Unsafe, std.sys.Stdio } fails { LoaderError, std.sys.IoError } {
+    let devices = enumerate(instance)?
+    std.sys.Stdio.write_out("Physical devices: ${devices.len()}\n")?
+    let choice: Option<HeadlessChoice> = .None
+    for device in devices {
+        if device == 0 { fail LoaderError.InvalidHandle }
+        let p = Properties {}
+        Discovery.properties(device, mut p)
+        let name = text(p.name)
+        let software = is_lavapipe(p.kind, p.vendor, name)
+        std.sys.Stdio.write_out("Device: $name\n  API: ${version_text(p.api)} driver=${p.driver} vendor=${p.vendor} id=${p.device_id} type=${p.kind} Lavapipe=$software\n")?
+        std.sys.Stdio.write_out("  Limits: maxImageDimension2D=${p.max_2d} maxPushConstantsSize=${p.push_bytes}\n")?
+        let queues = queue_families(instance, device)?
+        let graphics = false
+        let family: u32 = 0
+        for i in 0..queues.len() {
+            let q = queues[i]
+            let draw = q.count > 0 && (q.flags & 1) != 0
+            if draw && !graphics { family = i.to_u32() }
+            graphics = graphics || draw
+            std.sys.Stdio.write_out("  Queue $i: count=${q.count} flags=${q.flags} graphics=$draw\n")?
+        }
+        let visible = describe_memory(device)?
+        let target = rgba8(device, 17, "color+transfer-src")?
+        let texture = rgba8(device, 6, "sampled+transfer-dst")?
+        if !graphics { std.sys.Stdio.write_out("  Missing graphics queue\n")? }
+        if !visible { std.sys.Stdio.write_out("  Missing host-visible staging memory\n")? }
+        let candidate = graphics && visible && target && texture
+        std.sys.Stdio.write_out("  Headless candidate: $candidate\n")?
+        if candidate && choice is .None {
+            choice = .Some(HeadlessChoice { physical: device, family })
+        }
+    }
+    let .Some(selected) = choice else { fail LoaderError.NoSuitableDevice }
+    selected
+}
+
+test "Vulkan discovery LP64 layouts" {
+    assert std.mem.size_of<InstanceInfo>() == 64
+    assert std.mem.size_of<DebugInfo>() == 48
+    assert std.mem.size_of<MessagePrefix>() == 48
+    assert std.mem.size_of<DebugMessage>() == 96
+    assert std.mem.size_of<Properties>() == 824
+    assert std.mem.align_of<Properties>() == 8
+    assert std.mem.size_of<QueueFamily>() == 24
+    assert std.mem.size_of<MemoryType>() == 8
+    assert std.mem.size_of<Heap>() == 16
+    assert std.mem.size_of<Memory>() == 520
+    assert std.mem.size_of<ImageLimits>() == 32
+}
+
+test "Lavapipe detection checks device properties not index" {
+    assert is_lavapipe(4, 65541, "llvmpipe (LLVM 22.1.2, 256 bits)")
+    assert !is_lavapipe(2, 4098, "AMD Radeon RX 9070")
+    assert !is_lavapipe(4, 65541, "unrelated CPU renderer")
+}
