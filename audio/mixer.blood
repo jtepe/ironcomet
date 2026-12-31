@@ -1,0 +1,120 @@
+namespace ironcomet.audio
+
+pub const EFFECT_VOICES: u64 = 16
+priv const MAX_CLIPS: u64 = 128
+
+@derive(Copy)
+pub struct Playback {
+    gain: f32 = 1.0, pan: f32 = 0.0, priority: u8 = 0, looping: bool = false
+}
+@derive(Copy)
+pub struct Levels { master: f32 = 1.0, effects: f32 = 1.0, music: f32 = 1.0 }
+@derive(Copy)
+priv struct Voice {
+    active: bool = false, clip: u64 = 0, cursor: u64 = 0, priority: u8 = 0,
+    looping: bool = false, left: f32 = 0.0, right: f32 = 0.0
+}
+
+// Own the bank for as long as the voices. Preloading appends, so a clip ID
+// never moves. The last voice is reserved for the single stereo track.
+pub struct Mixer {
+    priv clips: Vec<Clip>, priv remaining: u64, priv music_loaded: bool,
+    priv voices: [Voice;17], priv levels: Levels
+}
+
+pub fn Mixer.new() -> Mixer {
+    Mixer { clips:[], remaining:EFFECT_BYTES, music_loaded:false, voices:[Voice {};17], levels:Levels {} }
+}
+
+priv fn budget(m: Mixer, bus: Bus) -> u64 fails { Error } {
+    if m.clips.len() >= MAX_CLIPS { fail .BudgetExceeded }
+    if bus == .Music {
+        if m.music_loaded { fail .BudgetExceeded }
+        return MUSIC_BYTES
+    }
+    m.remaining
+}
+
+pub fn Mixer.preload(mut m: Mixer, bytes: [u8], bus: Bus) -> u64 fails { Error } {
+    let clip = decode_wav(bytes,bus,budget(m,bus)?)?
+    if bus == .Effect { m.remaining -= clip.samples.len()*2 } else { m.music_loaded = true }
+    let id = m.clips.len()
+    m.clips.push(move clip)
+    id
+}
+
+pub fn Mixer.load(mut m: Mixer, path: str, bus: Bus) -> u64 needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded(path,budget(m,bus)?+METADATA_BYTES)?
+    m.preload(bytes,bus)?
+}
+
+priv fn gain_ok(value: f32) -> bool { value >= 0.0 && value <= 4.0 }
+
+pub fn Mixer.set_levels(mut m: Mixer, levels: Levels) fails { Error } {
+    if !gain_ok(levels.master) || !gain_ok(levels.effects) || !gain_ok(levels.music) { fail .InvalidControl }
+    m.levels = levels
+}
+
+// Deterministic exhaustion: first free slot, otherwise steal only from a
+// strictly lower priority. Lowest index breaks ties. Music restarts explicitly.
+pub fn Mixer.play(mut m: Mixer, clip: u64, options: Playback) -> bool fails { Error } {
+    if clip >= m.clips.len() { fail .InvalidClip }
+    if !gain_ok(options.gain) || !(options.pan >= -1.0 && options.pan <= 1.0) { fail .InvalidControl }
+    let slot = EFFECT_VOICES
+    if m.clips[clip].bus == .Effect {
+        slot = 0
+        for i in 0..EFFECT_VOICES {
+            if !m.voices[i].active {
+                slot = i
+                break
+            }
+            if m.voices[i].priority < m.voices[slot].priority { slot = i }
+        }
+        if m.voices[slot].active && m.voices[slot].priority >= options.priority { return false }
+    }
+    // Linear balance: unity on both sides at center, no channel crossfeed.
+    m.voices[slot] = Voice {
+        active:true, clip, looping:options.looping, priority:options.priority,
+        left:options.gain*std.num.min(1.0,1.0-options.pan),
+        right:options.gain*std.num.min(1.0,1.0+options.pan)
+    }
+    true
+}
+
+pub fn Mixer.stop(mut m: Mixer, bus: Bus) {
+    for i in 0..m.voices.len() {
+        if (i == EFFECT_VOICES) == (bus == .Music) { m.voices[i].active = false }
+    }
+}
+
+priv fn pcm(value: f32) -> i16 {
+    std.f32.round(std.num.clamp(value,-32768.0,32767.0)).to_i16()
+}
+
+// No clock, device calls or allocation. Render any whole number of frames
+// into interleaved L,R. Keep the full sum in floating-point PCM units until
+// the final conversion. Muting a bus does not stop its playback timeline.
+pub fn Mixer.mix(mut m: Mixer, mut output: [i16]) fails { Error } {
+    if output.len()%2 != 0 { fail .InvalidOutput }
+    for frame in 0..(output.len()/2) {
+        let left: f32 = 0.0
+        let right: f32 = 0.0
+        for voice in mut m.voices {
+            if !voice.active { continue }
+            let clip = m.clips[voice.clip]
+            let stereo = clip.bus == .Music
+            let gain = if stereo { m.levels.music } else { m.levels.effects }
+            let l = clip.samples[voice.cursor].to_f32()
+            let r = if stereo { clip.samples[voice.cursor+1].to_f32() } else { l }
+            left += l * voice.left * gain
+            right += r * voice.right * gain
+            voice.cursor += if stereo { 2 } else { 1 }
+            if voice.cursor == clip.samples.len() {
+                voice.cursor = 0
+                voice.active = voice.looping
+            }
+        }
+        output[frame*2] = pcm(left*m.levels.master)
+        output[frame*2+1] = pcm(right*m.levels.master)
+    }
+}

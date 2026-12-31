@@ -1,0 +1,23 @@
+namespace ironcomet.audio
+
+pub fn diagnostic(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Error } {
+    let mixer = Mixer.new()
+    let chirp = mixer.load("tests/fixtures/chirp.wav",.Effect)?
+    let burst = mixer.load("tests/fixtures/burst.wav",.Effect)?
+    let samples: Vec<i16> = Vec.filled(60*TICK_FRAMES*2,0)
+    for tick in 0..60 {
+        if tick == 6 { let _ = mixer.play(chirp,Playback { pan:-1.0 })? }
+        if tick == 12 { let _ = mixer.play(burst,Playback { pan:1.0 })? }
+        if tick == 36 {
+            mixer.set_levels(Levels { master:0.5 })?
+            let _ = mixer.play(chirp,Playback { gain:0.5, looping:true })?
+            let _ = mixer.play(burst,Playback { gain:0.75, looping:true })?
+        }
+        if tick == 54 { mixer.stop(.Effect) }
+        let start = tick*TICK_FRAMES*2
+        let block = samples.items.slice_mut(start,start+TICK_FRAMES*2)
+        mixer.mix(mut block)?
+    }
+    std.sys.Fs.write(path,encode_wav(samples,.Music)?)?
+    std.sys.Stdio.write_out("Saved $path: 60 ticks, 48000 stereo frames, 48000 Hz PCM16\n")?
+}

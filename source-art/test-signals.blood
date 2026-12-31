@@ -1,0 +1,22 @@
+namespace ironcomet.fixtures
+
+// Offline test signals only. A descending chirp and a seeded, filtered
+// noise burst have distinguishable channels and exactly 18 ticks each.
+pub fn main() needs { std.sys.Fs } fails { std.sys.IoError, ironcomet.audio.Error } {
+    let n = 18*ironcomet.audio.TICK_FRAMES
+    let chirp: Vec<i16> = Vec.with_capacity(n)
+    let burst: Vec<i16> = Vec.with_capacity(n)
+    let seed: u32 = 7331
+    let noise: f32 = 0.0
+    for i in 0..n {
+        let t = i.to_f32()/n.to_f32()
+        let env = std.num.min(t*120.0,1.0)*(1.0-t)*(1.0-t)
+        let phase = 6.2831853*(360.0*t-156.0*t*t)
+        chirp.push(std.f32.round(18000.0*env*std.f32.sin(phase)).to_i16())
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+        noise = noise*0.78 + 0.22*((seed>>16).to_f32()-32768.0)
+        burst.push(std.f32.round(noise*env).to_i16())
+    }
+    std.sys.Fs.write("tests/fixtures/chirp.wav",ironcomet.audio.encode_wav(chirp,.Effect)?)?
+    std.sys.Fs.write("tests/fixtures/burst.wav",ironcomet.audio.encode_wav(burst,.Effect)?)?
+}

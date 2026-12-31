@@ -1,0 +1,92 @@
+namespace ironcomet.audio
+
+test "mixer overwrites with silence and rejects invalid controls, ids and partial frames" {
+    let m = Mixer.new()
+    let out: Vec<i16> = Vec.filled(1600,123)
+    m.mix(mut out)?
+    for sample in out { assert sample == 0 }
+    assert (try m.play(0,Playback {})).is_err()
+    let id = m.preload(encode_wav([123],.Effect)?,.Effect)?
+    assert (try m.play(id,Playback { pan:1.1 })).is_err()
+    assert (try m.play(id,Playback { gain:-0.1 })).is_err()
+    assert (try m.set_levels(Levels { master:5.0 })).is_err()
+    assert m.play(id,Playback {})?
+    let odd: Vec<i16> = [42]
+    assert (try m.mix(mut odd)).is_err()
+    m.mix(mut out)?
+    assert out[0] == 123 && out[1] == 123 && out[2] == 0
+}
+
+test "mixer stereo placement, bus gain, muted timeline and independent stops" {
+    let m = Mixer.new()
+    let effect = m.preload(encode_wav([400,800,1200],.Effect)?,.Effect)?
+    let music = m.preload(encode_wav([100,-100,200,-200],.Music)?,.Music)?
+    assert m.play(effect,Playback { gain:0.5,pan:-0.5,looping:true })?
+    assert m.play(music,Playback { looping:true })?
+    m.set_levels(Levels { master:0.5,effects:0.5,music:0.25 })?
+    let out: Vec<i16> = [0,0]
+    m.mix(mut out)?
+    assert out[0] == 63 && out[1] == 13
+    m.set_levels(Levels { effects:0.0 })?
+    m.mix(mut out)?
+    assert out[0] == 200 && out[1] == -200
+    m.stop(.Music)
+    m.set_levels(Levels {})?
+    m.mix(mut out)?
+    assert out[0] == 600 && out[1] == 300
+    m.stop(.Effect)
+    m.mix(mut out)?
+    assert out[0] == 0 && out[1] == 0
+}
+
+test "mixer clamps both signs only after summation" {
+    let m = Mixer.new()
+    let id = m.preload(encode_wav([30000,-30000,20000],.Effect)?,.Effect)?
+    let cancel = m.preload(encode_wav([0,0,-20000],.Effect)?,.Effect)?
+    assert m.play(id,Playback {})?
+    assert m.play(id,Playback {})?
+    assert m.play(cancel,Playback {})?
+    let out: Vec<i16> = Vec.filled(8,1)
+    m.mix(mut out)?
+    let expected: Vec<i16> = [32767,32767,-32768,-32768,20000,20000,0,0]
+    assert out == expected
+}
+
+test "mixer voice exhaustion, priority stealing and music reservation" {
+    let m = Mixer.new()
+    let fx = m.preload(encode_wav([100],.Effect)?,.Effect)?
+    let music = m.preload(encode_wav([-12,12],.Music)?,.Music)?
+    for i in 0..EFFECT_VOICES {
+        let priority: u8 = if i == 9 { 1 } else { 3 }
+        assert m.play(fx,Playback { priority,pan:-1.0,looping:true })?
+    }
+    assert !m.play(fx,Playback { priority:1 })?
+    assert !m.play(fx,Playback {})?
+    assert m.play(fx,Playback { priority:2,pan:1.0 })?
+    assert m.voices[9].priority == 2
+    assert m.play(music,Playback { looping:true })?
+    let out: Vec<i16> = [0,0,0,0]
+    m.mix(mut out)?
+    assert out[0] == 1488 && out[1] == 112
+    assert out[2] == 1488 && out[3] == 12
+    assert m.play(fx,Playback {})?
+}
+
+test "mixer loops seamlessly at exact frame boundaries across tick and device blocks" {
+    let m = Mixer.new()
+    let id = m.preload(encode_wav([1,-1,2,-2,3,-3],.Music)?,.Music)?
+    assert m.play(id,Playback { looping:true })?
+    let sizes: [u64;5] = [800,1,799,256,544]
+    let frame: u64 = 0
+    for size in sizes {
+        let out: Vec<i16> = Vec.filled(size*2,0)
+        m.mix(mut out)?
+        for i in 0..size {
+            let expected = (1+frame%3).to_i16()
+            assert out[i*2] == expected && out[i*2+1] == -expected
+            frame += 1
+        }
+    }
+    assert frame == TICK_FRAMES*3
+    assert m.voices[EFFECT_VOICES].cursor == 0
+}

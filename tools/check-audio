@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tools/check-renderer
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+tools/lavapipe blood build ironcomet.fixtures.main --release -o "$tmp/signals"
+tools/lavapipe "$tmp/signals"
+# The project binary links libvulkan, but offline audio needs no working ICD.
+for run in 1 2; do
+    tools/lavapipe env VK_DRIVER_FILES="$tmp/missing.json" ./ironcomet --mix-test "$tmp/$run.wav"
+done
+cmp "$tmp/1.wav" "$tmp/2.wav"
+python3 - "$tmp/1.wav" <<'PY'
+from pathlib import Path
+import struct, sys
+
+def samples(path, channels, frames):
+    data = Path(path).read_bytes()
+    size = channels*frames*2
+    header = struct.pack('<4sI8sIHHIIHH4sI', b'RIFF',36+size,b'WAVEfmt ',16,1,
+                         channels,48000,96000*channels,2*channels,16,b'data',size)
+    if len(data) != 44+size or data[:44] != header:
+        sys.exit(f'{path}: invalid RIFF header, PCM format or length')
+    return struct.unpack_from(f'<{frames*channels}h',data,44)
+
+a = samples('tests/fixtures/chirp.wav',1,14400)
+b = samples('tests/fixtures/burst.wav',1,14400)
+mix = samples(sys.argv[1],2,48000)
+if a == b or any(min(s)>-1000 or max(s)<1000 for s in (a,b)):
+    sys.exit('Expected two distinct bipolar test effects')
+for i in range(48000):
+    left = a[i-4800] if 4800 <= i < 19200 else 0
+    right = b[i-9600] if 9600 <= i < 24000 else 0
+    if 28800 <= i < 43200:
+        j = i-28800
+        # Centered voices, gains 1/2 and 3/4, master 1/2.
+        # Integer oracle rounds half away from zero, like Blood roundf.
+        v = 2*a[j]+3*b[j]
+        left = right = ((abs(v)+4)//8) * (-1 if v < 0 else 1)
+    got = mix[2*i:2*i+2]
+    if got != (left,right):
+        sys.exit(f'frame {i}: expected {(left,right)}, got {got}')
+print('PASS: identical WAVs, all 48000 stereo frames match, silence, overlap, gain and pan')
+PY
+mv "$tmp/1.wav" artifacts/mix.wav

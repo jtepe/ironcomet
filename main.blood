@@ -1,9 +1,26 @@
 namespace ironcomet
 
-pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, vk.LoaderError } {
+pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, vk.LoaderError, audio.Error } {
+    let args = std.os.args()
+    if args.len() > 0 && args[0] == "--mix-test" {
+        let path = if args.len() >= 2 { args[1].clone() } else { "mix.wav" }
+        try {
+            audio.diagnostic(path)?
+        } catch {
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("Audio I/O failure: $kind at $path")
+                fail std.sys.IoError { kind, path }
+            },
+            err => {
+                std.sys.Stdio.eprintln("Mixer failed: $err")
+                fail err
+            },
+        }
+        return
+    }
     provide { std.Unsafe, vk.Loader, vk.Discovery, vk.Gpu, vk.Storage, vk.Graphics } {
         try {
-            report()?
+            report(args)?
         } catch {
             std.sys.IoError { kind, path } => {
                 std.sys.Stdio.eprintln("I/O failure: $kind at $path")
@@ -21,11 +38,10 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } fa
     }
 }
 
-priv fn report() needs { std.sys.Stdio, std.sys.Env, std.Unsafe, vk.Loader, vk.Discovery, vk.Gpu, vk.Storage, vk.Graphics, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, vk.LoaderError } {
+priv fn report(args: [str]) needs { std.sys.Stdio, std.Unsafe, vk.Loader, vk.Discovery, vk.Gpu, vk.Storage, vk.Graphics, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, vk.LoaderError } {
     let version = vk.version()?
     let extensions = vk.extensions()?
     let layers = vk.layers()?
-    let args = std.os.args()
     if args.len() > 0 && (args[0] == "--scene" || args[0] == "--pattern" || args[0] == "--stress-2d") {
         vk.renderer_test(extensions,layers,args)?
         return

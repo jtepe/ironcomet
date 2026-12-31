@@ -1,0 +1,77 @@
+namespace ironcomet.audio
+
+// Hand-built minimal PCM, independent of the exporter. Insert an arbitrary
+// chunk before fmt and place an empty unknown chunk after the audio payload.
+priv fn wav_fixture(extra: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("RIFF")
+    b.push_u32_le(50+extra.len().to_u32())
+    b.push_str("WAVE")
+    b.push_bytes(extra)
+    b.push_str("fmt ")
+    b.push_bytes([16,0,0,0,1,0,1,0,128,187,0,0,0,119,1,0,2,0,16,0])
+    b.push_str("data")
+    b.push_bytes([6,0,0,0,0,128,255,255,255,127])
+    b.push_str("LIST")
+    b.push_u32_le(0)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "WAV odd padding, unknown chunks, little-endian signed extremes and round trip" {
+    let input = wav_fixture([74,85,78,75,3,0,0,0,5,6,7,0])
+    let clip = decode_wav(input,.Effect,6)?
+    let expected: Vec<i16> = [-32768,-1,32767]
+    assert clip.samples == expected
+    let output = encode_wav(clip.samples,.Effect)?
+    assert output.len() == 50
+    assert decode_wav(output,.Effect,6)?.samples == expected
+    let stereo: Vec<i16> = [1,-1,32767,-32768,0,130]
+    let music = encode_wav(stereo,.Music)?
+    assert decode_wav(music,.Music,12)?.samples == stereo
+    assert (try decode_wav(music,.Effect,12)).is_err()
+    assert (try decode_wav(input,.Music,6)).is_err()
+    assert (try encode_wav([7],.Music)).is_err()
+}
+
+test "WAV rejects truncation even with corrected RIFF size, missing data and malformed envelopes" {
+    let valid = wav_fixture([])
+    for n in 0..valid.len() {
+        assert (try decode_wav(valid[..n],.Effect,6)).is_err()
+        if n>=12 && n!=50 {
+            let cut = valid.slice(0,n)
+            cut[4] = (n-8).to_u8()
+            assert (try decode_wav(cut,.Effect,6)).is_err()
+        }
+    }
+    let offsets: [u64;13] = [0,4,8,12,16,20,22,24,28,32,34,36,40]
+    for i in offsets {
+        let bad = valid.clone()
+        bad[i] = 255
+        assert (try decode_wav(bad,.Effect,6)).is_err()
+    }
+    let missing_pad = wav_fixture([74,85,78,75,1,0,0,0,7])
+    assert (try decode_wav(missing_pad,.Effect,6)).is_err()
+    let huge = wav_fixture([74,85,78,75,255,255,255,255])
+    assert (try decode_wav(huge,.Effect,6)).is_err()
+    let duplicate = wav_fixture([100,97,116,97,2,0,0,0,1,0])
+    assert (try decode_wav(duplicate,.Effect,6)).is_err()
+    let odd = valid.clone()
+    odd[40] = 5
+    assert (try decode_wav(odd,.Effect,6)).is_err()
+    let partial = encode_wav([1,2],.Music)?
+    partial[40] = 2
+    partial[4] = 38
+    assert (try decode_wav(partial[..46],.Music,4)).is_err()
+}
+
+test "WAV budget rejection leaves bank intact and only one music track is retained" {
+    let m = Mixer.new()
+    m.remaining = 6
+    assert (try m.preload(wav_fixture([]),.Music)).is_err()
+    assert m.preload(wav_fixture([]),.Effect)? == 0
+    assert (try m.preload(wav_fixture([]),.Effect)).is_err()
+    let music = encode_wav([1,-2],.Music)?
+    assert m.preload(music,.Music)? == 1
+    assert (try m.preload(music,.Music)).is_err()
+    assert m.clips.len() == 2
+}

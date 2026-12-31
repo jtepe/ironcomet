@@ -1,0 +1,97 @@
+namespace ironcomet.audio
+
+pub const RATE: u32 = 48000
+pub const TICK_FRAMES: u64 = 800
+priv const EFFECT_BYTES: u64 = 8388608
+priv const MUSIC_BYTES: u64 = 67108864
+priv const METADATA_BYTES: u64 = 1048576
+
+@derive(Copy, Eq, Show)
+pub enum Bus { Effect, Music }
+@derive(Copy, Eq, Show)
+pub enum Error {
+    BadContainer, BadLength, MissingChunk, DuplicateChunk, UnsupportedFormat,
+    WrongChannels, BadAlignment, BudgetExceeded, InvalidClip, InvalidControl, InvalidOutput
+}
+
+priv struct Clip { bus: Bus, samples: Vec<i16> }
+
+priv fn channels(bus: Bus) -> u16 { if bus == .Effect { 1 } else { 2 } }
+
+priv fn validate_format(fmt: [u8], bus: Bus) fails { Error } {
+    // Accept classic PCM and WAVEFORMATEX with a zero-length extension only.
+    if fmt.len() != 16 && fmt.len() != 18 { fail .UnsupportedFormat }
+    if fmt.len() == 18 && std.bytes.load_u16_le(fmt,16) != 0 { fail .UnsupportedFormat }
+    if std.bytes.load_u16_le(fmt,0) != 1 || std.bytes.load_u32_le(fmt,4) != RATE || std.bytes.load_u16_le(fmt,14) != 16 {
+        fail .UnsupportedFormat
+    }
+    let n = channels(bus)
+    if std.bytes.load_u16_le(fmt,2) != n { fail .WrongChannels }
+    if std.bytes.load_u16_le(fmt,12) != n*2 || std.bytes.load_u32_le(fmt,8) != RATE*n.to_u32()*2 {
+        fail .BadAlignment
+    }
+}
+
+// Validate the whole RIFF envelope before allocating PCM. Chunk sizes exclude
+// the optional pad byte. Promote all untrusted lengths before doing arithmetic.
+priv fn decode_wav(bytes: [u8], bus: Bus, budget: u64) -> Clip fails { Error } {
+    if bytes.len() < 12 || std.bytes.load_u32_be(bytes,0) != 0x52494646 || std.bytes.load_u32_be(bytes,8) != 0x57415645 {
+        fail .BadContainer
+    }
+    if std.bytes.load_u32_le(bytes,4).to_u64() != bytes.len()-8 { fail .BadLength }
+    let at: u64 = 12
+    let format_seen = false
+    let start: u64 = 0
+    let size: u64 = 0
+    while at < bytes.len() {
+        if bytes.len()-at < 8 { fail .BadLength }
+        let kind = std.bytes.load_u32_be(bytes,at)
+        let n = std.bytes.load_u32_le(bytes,at+4).to_u64()
+        at += 8
+        let padded = n + n%2
+        if padded > bytes.len()-at { fail .BadLength }
+        if kind == 0x666d7420 { // fmt
+            if format_seen { fail .DuplicateChunk }
+            validate_format(bytes[at..at+n],bus)?
+            format_seen = true
+        } else if kind == 0x64617461 { // data
+            if start != 0 { fail .DuplicateChunk }
+            start = at
+            size = n
+        }
+        at += padded
+    }
+    if !format_seen || start == 0 { fail .MissingChunk }
+    if size == 0 || size % (2*channels(bus).to_u64()) != 0 { fail .BadAlignment }
+    if size > budget || bytes.len()-size > METADATA_BYTES { fail .BudgetExceeded }
+    let samples: Vec<i16> = Vec.with_capacity(size/2)
+    for i in 0..(size/2) { samples.push(std.bytes.load_i16_le(bytes,start+i*2)) }
+    Clip { bus, samples }
+}
+
+// Canonical, uncompressed PCM. Encode signed values as little-endian bits
+// without relying on a narrowing cast of a negative integer.
+pub fn encode_wav(samples: [i16], bus: Bus) -> Vec<u8> fails { Error } {
+    let n = channels(bus)
+    if samples.len() == 0 || samples.len()%n.to_u64() != 0 || samples.len() > (std.u32.MAX.to_u64()-36)/2 {
+        fail .InvalidOutput
+    }
+    let size = samples.len().to_u32()*2
+    let out = std.bytes.Bytes.with_capacity(44+size.to_u64())
+    out.push_str("RIFF")
+    out.push_u32_le(36+size)
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(1)
+    out.push_u16_le(n)
+    out.push_u32_le(RATE)
+    out.push_u32_le(RATE*2*n.to_u32())
+    out.push_u16_le(n*2)
+    out.push_u16_le(16)
+    out.push_str("data")
+    out.push_u32_le(size)
+    for sample in samples {
+        out.push_u16_le(((sample.to_i32()+65536) & 65535).to_u16())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
