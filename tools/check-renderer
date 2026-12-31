@@ -25,7 +25,7 @@ for size in 1920x1080 2560x1440 3840x2160 3440x1440 1280x801; do
     run "$size" --scene "$tmp/$size.tga" 0 "${size%x*}" "${size#*x}"
 done
 run stress --stress-2d
-python3 tools/verify-renderer.py "$tmp"
+python3 -B tools/verify-renderer.py "$tmp"
 mv "$tmp/scene.tga" artifacts/scene.tga
 mv "$tmp/scene.png" artifacts/scene.png
 mv "$tmp/later.png" artifacts/scene-17.png

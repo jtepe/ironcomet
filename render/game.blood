@@ -1,0 +1,95 @@
+namespace ironcomet.render
+
+// Presentation consumes a borrowed simulation snapshot. No random draws,
+// collision decisions or timer advances are allowed here.
+priv fn meter(mut items: Vec<Quad>, s: ironcomet.game.State) {
+    let p = s.pilot
+    block(mut items,.Hud,rect(0.0,0.0,1280.0,70.0),0x060d20,0.96)
+    block(mut items,.Hud,rect(0.0,68.0,1280.0,2.0),0x5684aa,0.85)
+    for i in 0..p.lives.to_u64() {
+        items.push(Quad { layer:.Hud,tile:SHIP,dest:rect(1126.0+i.to_f32()*43.0,24.0,40.0,20.0) })
+    }
+    let labels: [str;5] = ["DOUBLE","LASER","MISSILE","SHIELD","DRONES"]
+    let owned = [p.double_shot,p.laser,p.missiles,p.shield,p.drones]
+    for i in 0..5 {
+        let x = 256.0+132.0*i.to_f32()
+        let selected = p.choice == i.to_i32()+1
+        let color: u32 = if selected { 0xffb454 } else if owned[i] { 0x51f2dd } else { 0x53678e }
+        block(mut items,.Hud,rect(x,17.0,120.0,34.0),color,0.16)
+        block(mut items,.Hud,rect(x,50.0,120.0,3.0),color,1.0)
+        text(mut items,labels[i],x+12.0,27.0,2.0,color)
+    }
+    text(mut items,"SCORE",28.0,27.0,2.0,0x67dce6)
+    text(mut items,"${s.score}",105.0,23.0,3.0,0xffffff)
+    text(mut items,"ENERGY ${p.energy}",953.0,27.0,2.0,0xffd68a)
+    if p.respawn>0 { text(mut items,"RESPAWN",556.0,320.0,4.0,0xffe5a8) }
+}
+
+priv fn player(mut items: Vec<Quad>, s: ironcomet.game.State, fraction: f32) {
+    let p = s.pilot
+    if p.respawn>0 || p.lives==0 { return }
+    let x = interpolate(p.previous.x.to_f32(),p.pos.x.to_f32(),fraction)
+    let y = interpolate(p.previous.y.to_f32(),p.pos.y.to_f32(),fraction)
+    if p.drones {
+        for i in 0..2 {
+            let trail = p.trail[i*12+11]
+            items.push(Quad { layer:.Ships,tile:SHIP,rgb:0x66eeff,
+                dest:rect(trail.x.to_f32()-40.0,trail.y.to_f32()-36.0+i.to_f32()*56.0,32.0,16.0) })
+        }
+    }
+    let frame = animation(s.tick,[4,3,5]).to_u32()
+    let alpha: f32 = if p.immune>0 && s.tick%8<4 { 0.45 } else { 1.0 }
+    items.push(Quad { layer:.Ships,tile:Tile { x:129+16*frame,y:109,w:14,h:10 },dest:rect(x-78.0,y-10.0,40.0,22.0) })
+    items.push(Quad { layer:.Ships,tile:SHIP,dest:rect(x-40.0,y-20.0,80.0,40.0),alpha })
+    glow(mut items,.Effects,rect(x-100.0,y-36.0,112.0,72.0),0x17aeff,0.7)
+    if p.shield {
+        for i in 0..32 {
+            let angle = i.to_f32()*0.19634954
+            block(mut items,.Effects,rect(x+49.0*std.f32.cos(angle),y+33.0*std.f32.sin(angle),4.0,4.0),0x75fffa,0.86)
+        }
+    }
+}
+
+pub fn gameplay(s: ironcomet.game.State, fraction: f32) -> Scene {
+    let items: Vec<Quad> = []
+    backdrop(mut items,s.scroll/5)
+    for o in s.objects {
+        let x = o.pos.x.to_f32()
+        let y = o.pos.y.to_f32()
+        if o.kind == .Bulkhead {
+            let h = o.amount.to_f32()
+            items.push(Quad { layer:.Obstacles,tile:Tile { x:1,y:193,w:48,h:48 },dest:rect(x-24.0,y-h/2.0,48.0,h) })
+            block(mut items,.Obstacles,rect(x-24.0,y-h/2.0,4.0,h),0xff5142,1.0)
+        } else {
+            glow(mut items,.Effects,rect(x-45.0,y-45.0,90.0,90.0),0xffbc19,0.95)
+            block(mut items,.Bullets,rect(x-12.0,y-12.0,24.0,24.0),0xffcd57,1.0)
+            block(mut items,.Bullets,rect(x-9.0,y-9.0,18.0,18.0),0x402452,1.0)
+            block(mut items,.Bullets,rect(x-6.0,y-2.0,12.0,4.0),0xffdd64,1.0)
+            block(mut items,.Bullets,rect(x-2.0,y-6.0,4.0,12.0),0xffdd64,1.0)
+        }
+    }
+    for e in s.enemies {
+        let x = interpolate(e.previous.x.to_f32(),e.pos.x.to_f32(),fraction)
+        let y = interpolate(e.previous.y.to_f32(),e.pos.y.to_f32(),fraction)
+        let tint: u32 = if e.kind == .Gunner { 0xffffff } else { 0x98caff }
+        items.push(Quad { layer:.Ships,tile:DRONE,dest:rect(x-24.0,y-16.0,48.0,32.0),rgb:tint })
+    }
+    player(mut items,s,fraction)
+    for b in s.shots {
+        let x = b.pos.x.to_f32()
+        let y = b.pos.y.to_f32()
+        let color: u32 = match b.weapon {
+            .Hostile => 0xff3656, .Missile => 0xffaf30, .Satellite => 0x7fff83, _ => 0x13eaff,
+        }
+        let w: f32 = if b.weapon == .Laser { 100.0 } else { 14.0 }
+        let h: f32 = if b.weapon == .Hostile { 12.0 } else { 6.0 }
+        glow(mut items,.Effects,rect(x-w-28.0,y-22.0,w+56.0,44.0),color,0.8)
+        block(mut items,.Bullets,rect(x-w+6.0,y-h/2.0,w,h),color,1.0)
+        block(mut items,.Bullets,rect(x-4.0,y-2.0,8.0,4.0),0xfffada,1.0)
+    }
+    meter(mut items,s)
+    let x = s.pilot.pos.x.to_f32()-48.0
+    let y = s.pilot.pos.y.to_f32()
+    let intensity: f32 = if s.pilot.respawn>0 { 0.0 } else { 0.42 }
+    Scene { items,light:Light { x,y,radius:110.0,intensity } }
+}

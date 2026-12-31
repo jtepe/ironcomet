@@ -15,6 +15,14 @@ pub fn renderer_test(extensions: [Extension], layers: [Layer], args: [str]) need
     let tick: u64 = if args.len() >= 3 { number(args[2])?.to_u64() } else { 0 }
     let width = if args.len()==5 { number(args[3])? } else { WIDTH }
     let height = if args.len()==5 { number(args[4])? } else { HEIGHT }
+    let path = if stress { "" } else { args[1].clone() }
+    let scene = if stress { ironcomet.render.Scene { items:[] } } else if pattern {
+        ironcomet.render.pattern()
+    } else { ironcomet.render.demo(tick,0.0) }
+    render_offscreen(extensions,layers,scene,path,tick,width,height,stress)?
+}
+
+pub fn render_offscreen(extensions: [Extension], layers: [Layer], frame: ironcomet.render.Scene, path: str, tick: u64, width: u32, height: u32, stress: bool) needs { Loader, Discovery, Gpu, Graphics, Storage, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { LoaderError, std.sys.IoError } {
     let session = open_session(extensions,layers)?
     defer close_session(move session)
     let choice = inspect(session.instance)?
@@ -50,13 +58,12 @@ pub fn renderer_test(extensions: [Extension], layers: [Layer], args: [str]) need
     }
     let staging = mapped_buffer(ctx,width.to_u64()*height.to_u64()*4,2)?
     defer close_buffer(ctx,move staging)
-    let scene = if pattern { ironcomet.render.pattern() } else { ironcomet.render.demo(tick,0.0) }
-    let draws = record_scene(ctx,renderer,scene,mut arena)?
+    let draws = record_scene(ctx,renderer,frame,mut arena)?
     composite(ctx.command,renderer.target.handle,output.handle,width,height,mut arena)?
     Graphics.cmd_copy_image_to_buffer(ctx.command,output.handle,6,staging.handle,1,ImageCopy { width,height })
     Graphics.cmd_pipeline_barrier(ctx.command,4096,16384,0,1,pin(mut arena,HostBarrier {})?,0,0,0,0)
     submit_and_wait(ctx)?
     invalidate_host(ctx,staging)?
-    save_tga(staging,args[1],width,height)?
-    std.sys.Stdio.write_out("Saved ${args[1]} tick=$tick quads=${scene.items.len()} draws=$draws\n")?
+    save_tga(staging,path,width,height)?
+    std.sys.Stdio.write_out("Saved $path tick=$tick quads=${frame.items.len()} draws=$draws\n")?
 }

@@ -1,0 +1,111 @@
+namespace ironcomet.game
+
+// Segment vs moving expanded box. Relative motion reduces both objects to a
+// point sweeping a stationary AABB. Return first contact in [0,1], or 2 for
+// a miss. Bounded integer inputs; division only compares entry/exit times.
+priv fn sweep(a: Point, b: Point, old: Point, now: Point, w: i32, h: i32) -> f64 {
+    let from = [a.x-old.x,a.y-old.y]
+    let to = [b.x-now.x,b.y-now.y]
+    let radius = [w,h]
+    let enter: f64 = 0.0
+    let leave: f64 = 1.0
+    for i in 0..2 {
+        let d = to[i]-from[i]
+        if d == 0 {
+            if std.i32.abs(from[i]) > radius[i] { return 2.0 }
+        } else {
+            let lo = (-radius[i]-from[i]).to_f64()/d.to_f64()
+            let hi = (radius[i]-from[i]).to_f64()/d.to_f64()
+            enter = std.num.max(enter,std.num.min(lo,hi))
+            leave = std.num.min(leave,std.num.max(lo,hi))
+            if leave < enter { return 2.0 }
+        }
+    }
+    enter
+}
+
+priv fn damage(mut p: Pilot, mut sounds: Vec<Sound>) {
+    if p.immune>0 || p.respawn>0 || p.lives==0 { return }
+    if p.shield {
+        p.shield = false
+        p.immune = 30
+        emit(mut sounds,.Absorb,p.pos.x)
+    } else {
+        emit(mut sounds,.Death,p.pos.x)
+        p.lives -= 1
+        if p.lives>0 { p.respawn = 45 }
+    }
+}
+
+priv fn steer(mut shot: Shot, enemies: [Enemy]) {
+    let nearest: i32 = 2000
+    for e in enemies {
+        let dx = e.pos.x-shot.pos.x
+        if e.hp<=0 || dx<0 || dx>=nearest { continue }
+        nearest = dx
+        shot.speed.y = std.num.clamp(e.pos.y-shot.pos.y,-7,7)
+    }
+}
+
+priv fn projectiles(mut s: State) {
+    for b in mut s.shots {
+        if b.weapon == .Missile { steer(mut b,s.enemies) }
+        let a = b.pos
+        b.pos.x += b.speed.x
+        b.pos.y += b.speed.y
+        let first: f64 = 2.0
+        for o in s.objects {
+            if o.kind != .Bulkhead { continue }
+            let old = Point { x:o.pos.x+5,y:o.pos.y }
+            first = std.num.min(first,sweep(a,b.pos,old,o.pos,26,o.amount/2+2))
+        }
+        if b.weapon == .Hostile {
+            if s.pilot.respawn == 0 && sweep(a,b.pos,s.pilot.previous,s.pilot.pos,20,12) < first {
+                damage(mut s.pilot,mut s.sounds)
+                b.live = false
+            }
+        } else {
+            let hit = s.enemies.len()
+            for i in 0..s.enemies.len() {
+                let e = s.enemies[i]
+                if e.hp<=0 { continue }
+                let time = sweep(a,b.pos,e.previous,e.pos,22,15)
+                if time < first {
+                    first = time
+                    hit = i
+                }
+            }
+            if hit < s.enemies.len() {
+                let power: i32 = if b.weapon == .Laser || b.weapon == .Missile { 3 } else { 1 }
+                s.enemies[hit].hp -= power
+                if s.enemies[hit].hp<=0 {
+                    s.score += if s.enemies[hit].kind == .Gunner { 250 } else { 100 }
+                    emit(mut s.sounds,.Kill,s.enemies[hit].pos.x)
+                }
+            }
+        }
+        if first<=1.0 { b.live = false }
+    }
+}
+
+priv fn contacts(mut s: State) {
+    if s.pilot.respawn>0 || s.pilot.lives==0 { return }
+    let a = s.pilot.previous
+    let b = s.pilot.pos
+    for o in mut s.objects {
+        let old = Point { x:o.pos.x+5,y:o.pos.y }
+        if o.kind == .Energy {
+            if sweep(a,b,old,o.pos,30,22)<=1.0 {
+                collect(mut s.pilot,o.amount)
+                emit(mut s.sounds,.Pickup,b.x)
+                o.amount = 0
+            }
+        } else if sweep(a,b,old,o.pos,40,8+o.amount/2)<=1.0 {
+            damage(mut s.pilot,mut s.sounds)
+            if s.pilot.respawn>0 || s.pilot.lives==0 { return }
+        }
+    }
+    for e in s.enemies {
+        if e.hp>0 && sweep(a,b,e.previous,e.pos,36,21)<=1.0 { damage(mut s.pilot,mut s.sounds) }
+    }
+}

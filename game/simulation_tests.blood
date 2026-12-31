@@ -1,0 +1,137 @@
+namespace ironcomet.game
+
+test "fixed step preserves fractional phase and bounds stalls" {
+    let clock = Accumulator {}
+    let ticks: u64 = 0
+    for _ in 0..1000 { ticks += clock.advance(1000000) }
+    assert ticks == 60 && clock.phase == 0
+    assert clock.advance(16666666) == 0
+    assert clock.advance(1) == 1
+    assert clock.advance(std.u64.MAX) == 5
+    assert clock.advance(0) == 0
+}
+
+test "simulation replays clamp four edges and scroll at five pixels per tick" {
+    let level = parse_level("bounds","999 energy 500 200 1")?
+    let s = start(7)
+    for _ in 0..100 { step(mut s,level,Input { up:true,left:true }) }
+    assert s.pilot.pos == Point { x:40,y:92 }
+    for _ in 0..220 { step(mut s,level,Input { down:true,right:true }) }
+    assert s.pilot.pos == Point { x:1240,y:604 }
+    assert s.scroll == 1600 && s.tick == 320
+    assert s.pilot.lives == 3 && s.score == 0
+}
+
+test "bank cycles, spends on X rising edge only, and preserves surplus" {
+    let level = parse_level("meter","0 energy 160 348 5\n0 energy 160 348 1\n2 energy 160 348 2")?
+    let s = start(1)
+    step(mut s,level,Input {})
+    assert s.pilot.energy == 6 && s.pilot.choice == 1
+    step(mut s,level,Input { activate:true,fire:true })
+    assert s.pilot.energy == 5 && s.pilot.double_shot && s.shots.len() == 2
+    step(mut s,level,Input { activate:true })
+    assert s.pilot.energy == 7 && s.pilot.choice == 2 && !s.pilot.drones
+    step(mut s,level,Input {})
+    step(mut s,level,Input { activate:true })
+    assert s.pilot.laser && s.pilot.energy == 5
+}
+
+test "shield absorbs one hit, recovery blocks simultaneous damage then respawn grants immunity" {
+    let level = parse_level("hazards","0 energy 160 348 4\n1 bulkhead 160 348 80\n1 bulkhead 160 348 60\n31 bulkhead 160 348 60\n76 bulkhead 160 348 60\n166 bulkhead 160 348 60")?
+    let s = start(2)
+    step(mut s,level,Input {})
+    step(mut s,level,Input { activate:true })
+    assert s.pilot.lives == 3 && !s.pilot.shield && s.pilot.energy == 0
+    assert s.pilot.immune == 30 && s.sounds[1].cue == .Absorb
+    while s.tick < 32 { step(mut s,level,Input {}) }
+    assert s.pilot.lives == 2 && s.pilot.respawn == 45
+    while s.tick < 77 { step(mut s,level,Input { fire:true,up:true }) }
+    assert s.pilot.lives == 2 && s.pilot.pos == START && s.pilot.immune == 90
+    assert s.shots.len() == 0 && s.sounds[0].cue == .Respawn
+    while s.tick < 167 { step(mut s,level,Input {}) }
+    assert s.pilot.lives == 1 && s.pilot.respawn == 45
+}
+
+test "swept laser picks nearest ship even with reversed spawn order and stops at terrain" {
+    let s = start(9)
+    let level = parse_level("sweep","0 energy 160 348 2\n1 gunner 309 348 1\n1 scout 245 348 1\n2 bulkhead 310 348 80")?
+    step(mut s,level,Input {})
+    step(mut s,level,Input { fire:true,activate:true })
+    assert s.score == 100 && s.enemies.len() == 1 && s.enemies[0].hp == 3
+    assert s.shots.len() == 0
+    for _ in 0..9 { step(mut s,level,Input { fire:true }) }
+    assert s.pilot.cooldown == 9 && s.pilot.lives == 3 && s.sounds[0].cue == .Fire
+    assert s.score == 100 && s.enemies[0].hp == 3 && s.shots.len()==0
+    let miss = sweep(Point { x:0,y:0 },Point { x:100,y:100 },Point { x:25,y:75 },Point { x:25,y:75 },5,5)
+    assert miss > 1.0
+}
+
+test "missile steering, satellites on position history, and standard cannon cadence" {
+    let level = parse_level("weapons","0 energy 160 348 3\n0 scout 900 178 1\n2 energy 160 348 5")?
+    let s = start(3)
+    step(mut s,level,Input { fire:true })
+    assert s.shots.len() == 1 && s.shots[0].weapon == .Cannon
+    step(mut s,level,Input { activate:true })
+    step(mut s,level,Input {})
+    step(mut s,level,Input { activate:true })
+    assert s.pilot.drones && s.pilot.missiles && s.pilot.energy == 0
+    for _ in 0..3 { step(mut s,level,Input { right:true,fire:true }) }
+    assert s.shots.len() == 5 && s.shots[2].weapon == .Missile && s.shots[2].speed.y < 0
+    assert s.shots[3].weapon == .Satellite && s.shots[4].weapon == .Satellite
+    assert s.pilot.trail[11].x < s.pilot.pos.x
+}
+
+test "gunner hits, contacts, final death and seed reproducibility" {
+    let level = parse_level("attack","0 gunner 760 348 1")?
+    let s = start(8)
+    let other = start(8)
+    let alternate = start(12)
+    step(mut alternate,level,Input {})
+    step(mut s,level,Input {})
+    assert checksum(s) != checksum(alternate)
+    step(mut other,level,Input {})
+    for _ in 0..125 {
+        step(mut s,level,Input {})
+        step(mut other,level,Input {})
+    }
+    assert checksum(s) == checksum(other)
+    assert s.pilot.lives == 2
+    let contact = start(3)
+    contact.pilot.lives = 1
+    let crash = parse_level("ram","0 scout 160 348 1")?
+    step(mut contact,crash,Input {})
+    assert contact.pilot.lives == 0 && contact.sounds[0].cue == .Death
+    step(mut contact,crash,Input { fire:true })
+    assert contact.tick == 1 && contact.shots.len() == 0 && contact.sounds.len() == 0
+}
+
+test "level diagnostics identify bad rows, references, sort order, geometry and numeric overflow" {
+    let rows: [str;8] = ["5 unknown 200 300 1","5 energy 200 300 6","4 scout 300 200 1","5 bulkhead 100 100 120","5 gunner 1200 560 3","5 scout 150 200","5 energy 999999999999 200 1","5 energy -1 200 1"]
+    for row in rows {
+        let rejected = try {
+            let _ = parse_level("demo.level","# test\n5 energy 200 300 1\n$row")?
+            false
+        } catch {
+            LevelError { file,line,reason } => file == "demo.level" && line == 3 && !reason.is_empty(),
+        }
+        assert rejected
+    }
+    assert (try parse_level("empty","# none")).is_err()
+}
+
+test "bounded pools retain their earliest entries and recycle after culling" {
+    let source: str = ""
+    for _ in 0..70 {
+        source.push("0 energy 600 200 1\n0 scout 640 180 1\n")
+    }
+    let level = parse_level("busy",source)?
+    let s = start(73)
+    for i in 0..300 { launch(mut s.shots,.Cannon,i.to_i32(),100,24,0) }
+    assert s.shots.len() == 256 && s.shots[255].pos.x == 255
+    step(mut s,level,Input {})
+    assert s.objects.len()==64 && s.enemies.len()==64 && s.next_event==140
+    for _ in 0..150 { step(mut s,level,Input {}) }
+    assert s.objects.len()==0 && s.enemies.len()==0 && s.shots.len()==0
+    step(mut s,level,Input { fire:true })
+    assert s.shots.len()==1
+}

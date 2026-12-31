@@ -1,0 +1,22 @@
+# Six-second exercise, not the playable level.
+# tick archetype x y amount
+0 energy 340 348 1
+0 scout 680 168 4
+0 gunner 1180 142 2
+35 energy 300 348 2
+40 gunner 1240 348 1
+65 energy 300 348 3
+75 scout 1190 444 3
+95 energy 300 348 4
+100 gunner 1260 258 3
+125 energy 300 348 5
+144 scout 1280 164 5
+150 bulkhead 300 348 140
+170 energy 1240 202 1
+185 gunner 1200 248 2
+200 bulkhead 300 348 180
+240 bulkhead 1240 530 188
+255 scout 1260 190 6
+265 bulkhead 240 348 72
+305 gunner 1260 126 3
+325 energy 1160 180 2

@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tools/check-audio
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# Simulation and sound must work without even a valid Vulkan driver.
+plain() {
+    tools/lavapipe env VK_DRIVER_FILES="$tmp/no-icd.json" ./ironcomet --sim-test "$@"
+}
+printf '# diagnostics\n0 energy 120 200 1\n1 comet 600 200 5\n' > "$tmp/bad.level"
+if plain "$tmp/bad.level" > "$tmp/error" 2>&1; then
+    echo 'invalid reference accepted' >&2; exit 1
+fi
+grep -F "$tmp/bad.level:3: unknown archetype 'comet'" "$tmp/error"
+plain > "$tmp/plain"
+cp artifacts/simulation.wav "$tmp/plain.wav"
+if ! VK_LAYER_VALIDATE_SYNC=1 timeout 60s tools/lavapipe ./ironcomet --sim-test --capture > "$tmp/render" 2>&1 ||
+   [[ $(grep -c '^Validation: true, debug utils: true' "$tmp/render") != 5 ]] ||
+   grep -Eqi 'Vulkan debug:|VUID-|Validation (Error|Warning)|SYNC-HAZARD|ERROR:' "$tmp/render"; then
+    cat "$tmp/render" >&2; exit 1
+fi
+grep -E '^(state |cue |trace=)' "$tmp/render" > "$tmp/rendered-trace"
+cmp "$tmp/plain" "$tmp/rendered-trace"
+cmp "$tmp/plain.wav" artifacts/simulation.wav
+# Golden checkpoints cover charge spending, scoring, absorption, death and return.
+grep -E '^state (150|210|270|360) |^trace=' "$tmp/plain"
+python3 -B - "$tmp/plain" <<'PY'
+from pathlib import Path
+import sys,struct,re
+sys.path.insert(0,'tools')
+from tga_preview import preview
+log = Path(sys.argv[1]).read_text()
+if 'trace=1995731156682180260 ticks=360 cues=80 frames=288000' not in log:
+    sys.exit('Unexpected full-state replay trace')
+for cue,expected in {'Pickup':[17,44,74,104,134], 'Upgrade':[20,50,80,110,140],
+                     'Absorb':[157], 'Death':[207], 'Respawn':[252]}.items():
+    got = [int(t) for t in re.findall(r'^cue (\d+) Cue\.'+cue+' ',log,re.M)]
+    if got != expected: sys.exit(f'{cue} ticks {got}, expected {expected}')
+if 'score=4050 lives=2 energy=0 x=160 y=264 respawn=0' not in log:
+    sys.exit('Incorrect final state')
+folder = Path('artifacts')
+audio = (folder/'simulation.wav').read_bytes()
+size = 360*800*4
+if len(audio)!=44+size or audio[:44]!=struct.pack('<4sI8sIHHIIHH4sI',b'RIFF',36+size,b'WAVEfmt ',16,1,2,48000,192000,4,16,b'data',size):
+    sys.exit('Invalid six-second PCM16 mix')
+# Each cue uses an 18-tick clip. Verify the exact support of the soundtrack,
+# including the quiet period before respawn, independently of audio rendering.
+cues = [int(t) for t in re.findall(r'^cue (\d+) ',log,re.M)]
+for tick in range(360):
+    start = 44+3200*tick
+    if any(audio[start:start+3200]) != any(t<=tick<t+18 for t in cues):
+        sys.exit(f'Audio event mismatch at tick {tick}')
+for tick in [10,148,218,290,360]:
+    data = (folder/f'sim-{tick}.tga').read_bytes()
+    if data[:18] != struct.pack('<BBB9xHHBB',0,0,2,1280,720,32,40) or data[21::4] != b'\xff'*(1280*720):
+        sys.exit(f'Bad frame {tick}')
+    def rgb(x,y):
+        off=18+4*(y*1280+x)
+        return data[off:off+3][::-1].hex()
+    bars = [rgb(265+132*i,51) for i in range(5)]
+    if tick==10 and bars!=['53678e']*5: sys.exit('Unexpected initial equipment')
+    if tick==148 and bars!=['51f2dd']*5: sys.exit('Missing equipment')
+    if tick>=218 and bars!=['51f2dd']*3+['53678e','51f2dd']: sys.exit('Shield not spent')
+    if tick==218 and (rgb(556,320)!='ffe5a8' or rgb(186,300)!='ff5142'):
+        sys.exit('Respawn or terrain missing')
+    preview(data[18:],folder/f'sim-{tick}.png')
+print('PASS: 360 matching states, 80 sound cues, identical 288000-frame mixes and five validated captures')
+PY

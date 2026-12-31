@@ -1,6 +1,6 @@
 namespace ironcomet
 
-pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, vk.LoaderError, audio.Error } {
+pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, vk.LoaderError, audio.Error, game.LevelError } {
     let args = std.os.args()
     if args.len() > 0 && args[0] == "--mix-test" {
         let path = if args.len() >= 2 { args[1].clone() } else { "mix.wav" }
@@ -19,6 +19,22 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } fa
         return
     }
     provide { std.Unsafe, vk.Loader, vk.Discovery, vk.Gpu, vk.Storage, vk.Graphics } {
+        if args.len()>0 && args[0]=="--sim-test" {
+            try {
+                simulation_test(args)?
+            } catch {
+                game.LevelError { file,line,reason } => {
+                    std.sys.Stdio.eprintln("$file:$line: $reason")
+                    fail game.LevelError { file,line,reason }
+                },
+                std.sys.IoError { kind, path } => {
+                    std.sys.Stdio.eprintln("Simulation I/O failure: $kind at $path")
+                    fail std.sys.IoError { kind, path }
+                },
+                err => fail err,
+            }
+            return
+        }
         try {
             report(args)?
         } catch {

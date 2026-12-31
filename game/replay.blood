@@ -1,0 +1,73 @@
+namespace ironcomet
+
+// Milestone 9 fixture, not the final game CLI. Both paths run this exact input
+// stream. Only the capture path touches the Vulkan loader and the renderer.
+priv fn scripted(tick: u64) -> game.Input {
+    game.Input {
+        right:tick<10 || (tick>=298 && tick<318), left:tick>=254 && tick<285,
+        up:tick>=254 && tick<294, down:tick>=320 && tick<346,
+        fire:tick<148 || (tick>=169 && tick<204) || tick>=260,
+        activate:tick==20 || tick==50 || tick==80 || tick==110 || tick==140
+    }
+}
+
+// Use only the two diagnostic waveforms from the mixer tests. Event timing,
+// pan and priority come from simulation outputs, not from presentation.
+priv fn mix_events(mut mixer: audio.Mixer, events: [game.Sound], chirp: u64, burst: u64) fails { audio.Error } {
+    for event in events {
+        let pan = std.num.clamp(event.x.to_f32()/640.0-1.0,-1.0,1.0)
+        let impact = event.cue == .Kill || event.cue == .Death || event.cue == .Absorb || event.cue == .EnemyFire
+        let clip = if impact { burst } else { chirp }
+        let quiet = event.cue == .Fire || event.cue == .EnemyFire
+        let gain: f32 = if quiet { 0.12 } else { 0.48 }
+        let priority: u8 = if quiet { 0 } else { 2 }
+        let _ = mixer.play(clip,audio.Playback { gain,pan,priority })?
+    }
+}
+
+priv fn simulation_test(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.Unsafe, vk.Loader, vk.Discovery, vk.Gpu, vk.Storage, vk.Graphics } fails { game.LevelError, std.sys.IoError, audio.Error, vk.LoaderError } {
+    let capture = args.len()>1 && args[1]=="--capture"
+    let index: u64 = if capture { 2 } else { 1 }
+    if args.len()>index+1 { fail vk.LoaderError.InvalidArguments("--sim-test [--capture] [LEVEL]") }
+    let file = if args.len()>index { args[index].clone() } else { "tests/fixtures/simulation.level" }
+    let level = game.load_level(file)?
+    let state = game.start(9427)
+    let mixer = audio.Mixer.new()
+    let chirp = mixer.load("tests/fixtures/chirp.wav",.Effect)?
+    let burst = mixer.load("tests/fixtures/burst.wav",.Effect)?
+    let samples: Vec<i16> = Vec.filled(360*audio.TICK_FRAMES*2,0)
+    let clock = game.Accumulator {}
+    let trace = std.hash.Fnv64.new()
+    let elapsed: [u64;3] = [8000000,25000000,17000000]
+    let ticks: u64 = 0
+    let cues: u64 = 0
+    std.sys.Fs.make_dir_all("artifacts")?
+    // 120 irregular 50 ms groups give exactly 360 fixed simulation ticks.
+    for group in 0..360 {
+        let steps = clock.advance(elapsed[group%3])
+        for _ in 0..steps {
+            game.step(mut state,level,scripted(ticks))
+            mix_events(mut mixer,state.sounds,chirp,burst)?
+            let offset = ticks*audio.TICK_FRAMES*2
+            let block = samples.items.slice_mut(offset,offset+audio.TICK_FRAMES*2)
+            mixer.mix(mut block)?
+            for sound in state.sounds {
+                std.sys.Stdio.write_out("cue $ticks ${sound.cue} x=${sound.x}\n")?
+                cues += 1
+            }
+            ticks += 1
+            if capture && (ticks==10 || ticks==148 || ticks==218 || ticks==290 || ticks==360) {
+                let scene = render.gameplay(state,1.0)
+                vk.render_offscreen(vk.extensions()?,vk.layers()?,scene,"artifacts/sim-$ticks.tga",ticks,1280,720,false)?
+            }
+            let hash = game.checksum(state)
+            trace.update("$hash\n")
+            if ticks%30==0 {
+                let p = state.pilot
+                std.sys.Stdio.write_out("state $ticks checksum=$hash score=${state.score} lives=${p.lives} energy=${p.energy} x=${p.pos.x} y=${p.pos.y} respawn=${p.respawn}\n")?
+            }
+        }
+    }
+    std.sys.Fs.write("artifacts/simulation.wav",audio.encode_wav(samples,.Music)?)?
+    std.sys.Stdio.write_out("trace=${trace.finish()} ticks=$ticks cues=$cues frames=${samples.len()/2}\n")?
+}

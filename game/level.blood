@@ -1,0 +1,78 @@
+namespace ironcomet.game
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Scout, Gunner, Energy, Bulkhead }
+@derive(Copy, Show)
+pub struct Event { tick: u64, kind: Kind, x: i32, y: i32, amount: i32 }
+pub struct Level { priv events: Vec<Event> }
+@derive(Show)
+pub struct LevelError { file: str, line: u64, reason: str }
+
+priv fn invalid(file: str, line: u64, reason: str) -> LevelError {
+    LevelError { file:file.clone(), line, reason:reason.clone() }
+}
+
+priv fn integer(file: str, line: u64, value: str) -> i32 fails { LevelError } {
+    std.num.parse_i32(value) catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail invalid(file,line,"invalid integer '$value'"),
+    }
+}
+
+// One spawn per row, equal ticks in file order. Entity names are references
+// to the built-in archetypes; their final parameter is checked per archetype.
+pub fn parse_level(file: str, source: str) -> Level fails { LevelError } {
+    let events: Vec<Event> = []
+    let previous: u64 = 0
+    let line: u64 = 0
+    for raw in source.lines() {
+        line += 1
+        let row = raw.trim()
+        if row.is_empty() || row.starts_with("#") { continue }
+        if row.len() > 256 || events.len() >= 4096 { fail invalid(file,line,"level limit exceeded") }
+        let fields = std.text.split_whitespace(row)
+        if fields.len() != 5 { fail invalid(file,line,"expected: tick archetype x y amount") }
+        let time = integer(file,line,fields[0])?
+        if time < 0 || time > 1000000 { fail invalid(file,line,"tick outside 0..1000000") }
+        let tick = time.to_u64()
+        if tick < previous { fail invalid(file,line,"ticks must be nondecreasing") }
+        previous = tick
+        let kind: Kind = match fields[1] {
+            "scout" => .Scout, "gunner" => .Gunner, "energy" => .Energy, "bulkhead" => .Bulkhead,
+            _ => fail invalid(file,line,"unknown archetype '${fields[1]}'"),
+        }
+        let x = integer(file,line,fields[2])?
+        let y = integer(file,line,fields[3])?
+        let amount = integer(file,line,fields[4])?
+        if x < 0 || x > 1536 || y < 72 || y > 624 { fail invalid(file,line,"spawn outside playfield") }
+        match kind {
+            .Scout | .Gunner => {
+                if amount < 1 || amount > 8 || y < 112 || y+(amount-1)*60 > 584 {
+                    fail invalid(file,line,"formation must fit 1..8 ships in playfield")
+                }
+            },
+            .Energy => {
+                if amount < 1 || amount > 5 { fail invalid(file,line,"energy must be 1..5") }
+            },
+            .Bulkhead => {
+                if amount < 16 || amount > 552 || amount%2 != 0 || y-amount/2 < 72 || y+amount/2 > 624 {
+                    fail invalid(file,line,"bulkhead must have even height and fit playfield")
+                }
+            },
+        }
+        events.push(Event { tick,kind,x,y,amount })
+    }
+    if events.is_empty() { fail invalid(file,1,"empty level") }
+    Level { events }
+}
+
+pub fn load_level(file: str) -> Level needs { std.sys.Fs } fails { LevelError, std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded(file,262144)?
+    let source = bytes.to_str() catch {
+        std.Malformed { at } => {
+            let line: u64 = 1
+            for i in 0..at { if bytes.view_of()[i] == 10 { line += 1 } }
+            fail invalid(file,line,"invalid UTF-8")
+        },
+    }
+    parse_level(file,source)?
+}
