@@ -1,0 +1,82 @@
+namespace ironcomet.qoi
+
+// Straight RGBA8 in top-to-bottom scanline order. At most 32 MiB decoded;
+// the largest legal stream uses five bytes per pixel plus header and marker.
+priv const MAX_PIXELS: u64 = 8388608
+pub const MAX_FILE: u64 = MAX_PIXELS * 5 + 22
+
+pub struct Bitmap { width: u32, height: u32, pixels: Vec<u8> }
+
+@derive(Copy, Show)
+pub enum Error { Header, Dimensions, Marker, Truncated, RunOverflow, TrailingData }
+
+@derive(Copy)
+priv struct Pixel { r: u8 = 0, g: u8 = 0, b: u8 = 0, a: u8 = 0 }
+
+priv fn slot(p: Pixel) -> u64 {
+    (3 * p.r.to_u64() + 5 * p.g.to_u64() + 7 * p.b.to_u64() + 11 * p.a.to_u64()) % 64
+}
+
+// Deltas are biased by 2 (diff), 32 (green) or 40 (green + residual).
+priv fn channel(value: u8, delta: u8, bias: u64) -> u8 {
+    ((value.to_u64() + 256 + delta.to_u64() - bias) % 256).to_u8()
+}
+
+pub fn decode(bytes: [u8]) -> Bitmap fails { Error } {
+    if bytes.len() < 22 { fail .Truncated }
+    if std.bytes.load_u32_be(bytes, 0) != 0x716f6966 || (bytes[12] != 3 && bytes[12] != 4) || bytes[13] > 1 {
+        fail .Header
+    }
+    let width = std.bytes.load_u32_be(bytes, 4)
+    let height = std.bytes.load_u32_be(bytes, 8)
+    let count = width.to_u64() * height.to_u64()
+    if width > 4096 || height > 4096 || count == 0 || count > MAX_PIXELS { fail .Dimensions }
+    let end = bytes.len() - 8
+    if std.bytes.load_u64_be(bytes, end) != 1 { fail .Marker }
+    if end - 14 < (count + 61) / 62 { fail .Truncated }
+    let pixels: Vec<u8> = Vec.with_capacity(count * 4)
+    let cache = [Pixel {}; 64]
+    let p = Pixel { a: 255 }
+    let at: u64 = 14
+    while pixels.len() < count * 4 {
+        if at == end { fail .Truncated }
+        let op = bytes[at]
+        at += 1
+        let run: u64 = 1
+        if op >= 254 {
+            let n: u64 = if op == 255 { 4 } else { 3 }
+            if end - at < n { fail .Truncated }
+            p.r = bytes[at]
+            p.g = bytes[at + 1]
+            p.b = bytes[at + 2]
+            if n == 4 { p.a = bytes[at + 3] }
+            at += n
+        } else if op >= 192 {
+            run = (op & 63).to_u64() + 1
+            if run > count - pixels.len() / 4 { fail .RunOverflow }
+        } else if op >= 128 {
+            if at == end { fail .Truncated }
+            let residual = bytes[at]
+            at += 1
+            let green = op & 63
+            p.r = channel(p.r, green + (residual >> 4), 40)
+            p.g = channel(p.g, green, 32)
+            p.b = channel(p.b, green + (residual & 15), 40)
+        } else if op >= 64 {
+            p.r = channel(p.r, (op >> 4) & 3, 2)
+            p.g = channel(p.g, (op >> 2) & 3, 2)
+            p.b = channel(p.b, op & 3, 2)
+        } else {
+            p = cache[op.to_u64()]
+        }
+        cache[slot(p)] = p
+        for _ in 0..run {
+            pixels.push(p.r)
+            pixels.push(p.g)
+            pixels.push(p.b)
+            pixels.push(p.a)
+        }
+    }
+    if at != end { fail .TrailingData }
+    Bitmap { width, height, pixels }
+}

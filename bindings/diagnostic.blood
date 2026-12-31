@@ -1,0 +1,62 @@
+namespace ironcomet.vk
+
+priv fn number(s: str) -> u32 fails { LoaderError } {
+    std.num.parse_u32(s) catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail LoaderError.InvalidArguments("expected unsigned integer: $s"),
+    }
+}
+
+pub fn renderer_test(extensions: [Extension], layers: [Layer], args: [str]) needs { Loader, Discovery, Gpu, Graphics, Storage, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { LoaderError, std.sys.IoError } {
+    let stress = args[0] == "--stress-2d"
+    let pattern = args[0] == "--pattern"
+    if (stress && args.len()!=1) || (!stress && args.len()!=2 && args.len()!=3 && args.len()!=5) {
+        fail LoaderError.InvalidArguments("--scene|--pattern PATH [TICK [WIDTH HEIGHT]] or --stress-2d")
+    }
+    let tick: u64 = if args.len() >= 3 { number(args[2])?.to_u64() } else { 0 }
+    let width = if args.len()==5 { number(args[3])? } else { WIDTH }
+    let height = if args.len()==5 { number(args[4])? } else { HEIGHT }
+    let session = open_session(extensions,layers)?
+    defer close_session(move session)
+    let choice = inspect(session.instance)?
+    check_output(choice.physical,width,height)?
+    let ctx = open_context(choice,false)?
+    defer close_context(move ctx)
+    let renderer = open_renderer(ctx)?
+    defer close_renderer(ctx,move renderer)
+    let output = rgba_image(ctx,width,height,3)?
+    defer close_image(ctx,move output)
+    let base = Discovery.allocate(SCRATCH_BYTES)
+    if base == 0 { fail LoaderError.AllocationFailed }
+    let arena = Scratch { base }
+    defer release_scratch(move arena)
+    let fit = ironcomet.render.fit(width,height)
+    std.sys.Stdio.write_out("Output ${width}x$height fit ${fit.x},${fit.y} ${fit.w}x${fit.h}\n")?
+    if stress {
+        // Warm shaders and buffers once, then time complete CPU + GPU frames,
+        // including batch building, nearest blit and fence, excluding disk I/O.
+        for i in 0..13 {
+            arena.used = 0
+            let start = std.sys.Clock.now()
+            let scene = ironcomet.render.stress(i)
+            let draws = record_scene(ctx,renderer,scene,mut arena)?
+            composite(ctx.command,renderer.target.handle,output.handle,width,height,mut arena)?
+            submit_and_wait(ctx)?
+            let elapsed = std.sys.Clock.now()-start
+            if i > 0 {
+                std.sys.Stdio.write_out("frame=$i sprites=${scene.items.len()} draws=$draws ns=$elapsed\n")?
+            }
+        }
+        return
+    }
+    let staging = mapped_buffer(ctx,width.to_u64()*height.to_u64()*4,2)?
+    defer close_buffer(ctx,move staging)
+    let scene = if pattern { ironcomet.render.pattern() } else { ironcomet.render.demo(tick,0.0) }
+    let draws = record_scene(ctx,renderer,scene,mut arena)?
+    composite(ctx.command,renderer.target.handle,output.handle,width,height,mut arena)?
+    Graphics.cmd_copy_image_to_buffer(ctx.command,output.handle,6,staging.handle,1,ImageCopy { width,height })
+    Graphics.cmd_pipeline_barrier(ctx.command,4096,16384,0,1,pin(mut arena,HostBarrier {})?,0,0,0,0)
+    submit_and_wait(ctx)?
+    invalidate_host(ctx,staging)?
+    save_tga(staging,args[1],width,height)?
+    std.sys.Stdio.write_out("Saved ${args[1]} tick=$tick quads=${scene.items.len()} draws=$draws\n")?
+}

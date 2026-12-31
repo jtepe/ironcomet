@@ -1,0 +1,51 @@
+namespace ironcomet.vk
+
+@repr(C) @derive(Copy)
+priv struct FormatFeatures { linear_flags: u32 = 0, optimal: u32 = 0, buffer: u32 = 0 }
+@repr(C) @derive(Copy)
+priv struct ColorRange {
+    aspect: u32 = 1, base_level: u32 = 0, levels: u32 = 1, base_layer: u32 = 0, layers: u32 = 1
+}
+@repr(C) @derive(Copy)
+priv struct ColorLayers { aspect: u32 = 1, level: u32 = 0, base: u32 = 0, count: u32 = 1 }
+@repr(C)
+priv struct Blit {
+    src: ColorLayers = ColorLayers {}, from: [i32; 3] = [0; 3], to: [i32; 3] = [1280,720,1]
+    dst: ColorLayers = ColorLayers {}, start: [i32; 3], end: [i32; 3]
+}
+
+priv fn check_output(physical: u64, width: u32, height: u32) needs { Graphics, Discovery } fails { LoaderError } {
+    let features = FormatFeatures {}
+    Graphics.format_properties(physical,37,mut features)
+    // RGBA8 optimal must support BLIT_SRC and BLIT_DST.
+    if (features.optimal & 3072) != 3072 { fail LoaderError.UnsupportedBlit }
+    let limits = ImageLimits {}
+    check("blit destination support",Discovery.image(physical,37,1,0,3,0,mut limits))?
+    if width == 0 || height == 0 || width > limits.width || height > limits.height || width > 8192 || height > 8192 {
+        fail LoaderError.InvalidExtent
+    }
+}
+
+// The game camera never sees the output extent. Clear bars to opaque black,
+// order the overlapping writes, then use VK_FILTER_NEAREST for the entire fit.
+priv fn composite(cmd: u64, source: u64, image: u64, width: u32, height: u32, mut arena: Scratch) needs { Graphics, std.Unsafe } fails { LoaderError } {
+    let fit = ironcomet.render.fit(width,height)
+    let blit = Blit {
+        start: [fit.x.to_i32(),fit.y.to_i32(),0],
+        end: [(fit.x+fit.w).to_i32(),(fit.y+fit.h).to_i32(),1]
+    }
+    let discard = pin(mut arena,ImageBarrier { image,src_access:0,dst_access:4096,old_layout:0,new_layout:7 })?
+    let cleared = pin(mut arena,ImageBarrier { image,src_access:4096,dst_access:4096,old_layout:7,new_layout:7 })?
+    let ready = pin(mut arena,ImageBarrier { image,src_access:4096,dst_access:2048,old_layout:7,new_layout:6 })?
+    Graphics.cmd_pipeline_barrier(cmd,1,4096,0,0,0,0,0,1,discard)
+    Graphics.cmd_clear(cmd,image,7,ClearColor { red:0.0,green:0.0,blue:0.0 },1,ColorRange {})
+    Graphics.cmd_pipeline_barrier(cmd,4096,4096,0,0,0,0,0,1,cleared)
+    Graphics.cmd_blit(cmd,source,6,image,7,1,blit,0)
+    Graphics.cmd_pipeline_barrier(cmd,4096,4096,0,0,0,0,0,1,ready)
+}
+
+test "Vulkan scaling ABI" {
+    assert std.mem.size_of<Blit>() == 80
+    assert std.mem.size_of<ColorRange>() == 20
+    assert std.mem.size_of<FormatFeatures>() == 12
+}

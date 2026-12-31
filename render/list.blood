@@ -1,0 +1,116 @@
+namespace ironcomet.render
+
+// Painter order is explicit, including for transparent sprites. Never sort by
+// texture within a layer: only adjacent compatible instances may coalesce.
+@derive(Copy, Eq)
+pub enum Layer { Sky, Scenery, Obstacles, Ships, Effects, Bullets, Hud }
+@derive(Copy, Eq)
+pub enum Atlas { Art, Font }
+@derive(Copy, Eq)
+pub enum Blend { Over, Add }
+
+@derive(Copy)
+pub struct Box2 { x: f32, y: f32, w: f32, h: f32 }
+@derive(Copy)
+pub struct Tile { x: u32, y: u32, w: u32, h: u32 }
+pub struct Quad {
+    layer: Layer, tile: Tile, dest: Box2
+    atlas: Atlas = .Art, blend: Blend = .Over
+    rgb: u32 = 0xffffff, alpha: f32 = 1.0
+    flip_x: bool = false, flip_y: bool = false
+    clip: Box2 = Box2 { x: 0.0, y: 0.0, w: 1280.0, h: 720.0 }
+}
+
+// Vertex binding 0, per instance. UVs stay in atlas texels, including after
+// cropping and flipping. Atlas dimensions are queried in the vertex shader.
+@repr(C) @derive(Copy)
+pub struct InstanceData {
+    dest: [f32; 4], uv: [f32; 4], tint: [f32; 4], layer: f32
+}
+@derive(Copy)
+pub struct Batch { atlas: Atlas, blend: Blend, first: u32, count: u32 }
+pub struct Frame { instances: Vec<InstanceData>, batches: Vec<Batch> }
+
+priv fn clipped(q: Quad, depth: f32) -> Option<InstanceData> {
+    let d = q.dest
+    let c = q.clip
+    let x = std.num.max(d.x, c.x)
+    let y = std.num.max(d.y, c.y)
+    let w = std.num.min(d.x + d.w, c.x + c.w) - x
+    let h = std.num.min(d.y + d.h, c.y + c.h) - y
+    if w <= 0.0 || h <= 0.0 || q.alpha <= 0.0 { return .None }
+    let t = q.tile
+    let du = t.w.to_f32() / d.w
+    let dv = t.h.to_f32() / d.h
+    let u = if q.flip_x { (t.x + t.w).to_f32() } else { t.x.to_f32() }
+    let v = if q.flip_y { (t.y + t.h).to_f32() } else { t.y.to_f32() }
+    if q.flip_x { du = -du }
+    if q.flip_y { dv = -dv }
+    let r = ((q.rgb >> 16) & 255).to_f32() / 255.0
+    let g = ((q.rgb >> 8) & 255).to_f32() / 255.0
+    let b = (q.rgb & 255).to_f32() / 255.0
+    .Some(InstanceData {
+        dest: [x, y, w, h], uv: [u + (x - d.x) * du, v + (y - d.y) * dv, w * du, h * dv],
+        tint: [r, g, b, q.alpha], layer: depth
+    })
+}
+
+pub fn prepare(items: [Quad]) -> Frame {
+    let instances: Vec<InstanceData> = Vec.with_capacity(items.len())
+    let batches: Vec<Batch> = []
+    let layers: [Layer; 7] = [.Sky, .Scenery, .Obstacles, .Ships, .Effects, .Bullets, .Hud]
+    for i in 0..layers.len() {
+        for q in items {
+            if q.layer != layers[i] { continue }
+            let .Some(instance) = clipped(q, i.to_f32()) else { continue }
+            let n = batches.len()
+            if n > 0 && batches[n - 1].atlas == q.atlas && batches[n - 1].blend == q.blend {
+                batches[n - 1].count += 1
+            } else {
+                batches.push(Batch { atlas: q.atlas, blend: q.blend, first: instances.len().to_u32(), count: 1 })
+            }
+            instances.push(instance)
+        }
+    }
+    Frame { instances, batches }
+}
+
+// Output fit is independent of world/camera coordinates. Round the shorter
+// dimension to the closest pixel and give any odd extra bar pixel to right/bottom.
+@derive(Copy, Eq, Show)
+pub struct Fit { x: u32, y: u32, w: u32, h: u32 }
+pub fn fit(width: u32, height: u32) -> Fit {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let vw = std.num.min(w, (h * 16 + 4) / 9)
+    let vh = std.num.min(h, (w * 9 + 8) / 16)
+    Fit { x: ((w - vw) / 2).to_u32(), y: ((h - vh) / 2).to_u32(), w: vw.to_u32(), h: vh.to_u32() }
+}
+
+// Rendering alone interpolates between snapshots. Timelines use simulation
+// ticks, not render count or seconds. A zero-length timeline holds frame zero.
+pub fn interpolate(previous: f32, current: f32, fraction: f32) -> f32 {
+    previous + (current - previous) * std.num.clamp(fraction, 0.0, 1.0)
+}
+pub fn animation(tick: u64, durations: [u32]) -> u64 {
+    let period: u64 = 0
+    for d in durations { period += d.to_u64() }
+    if period == 0 { return 0 }
+    let phase = tick % period
+    for i in 0..durations.len() {
+        if phase < durations[i].to_u64() { return i }
+        phase -= durations[i].to_u64()
+    }
+    0
+}
+
+pub const GLYPHS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:-./+"
+pub fn text(mut items: Vec<Quad>, label: str, x: f32, y: f32, scale: f32, rgb: u32) {
+    for i in 0..label.len() {
+        let index = std.bytes.find_byte(GLYPHS, 0, GLYPHS.len(), label.byte(i))
+        if index == GLYPHS.len() { continue }
+        let tile = Tile { x: 1 + (index % 16).to_u32() * 8, y: 1 + (index / 16).to_u32() * 10, w: 5, h: 7 }
+        let dest = Box2 { x: x + scale * 6.0 * i.to_f32(), y, w: scale * 5.0, h: scale * 7.0 }
+        items.push(Quad { layer: .Hud, atlas: .Font, tile, dest, rgb })
+    }
+}

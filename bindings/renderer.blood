@@ -1,0 +1,118 @@
+namespace ironcomet.vk
+
+@repr(C) @derive(Copy)
+priv struct VertexBinding { binding: u32 = 0, stride: u32, rate: u32 = 1 }
+@repr(C) @derive(Copy)
+priv struct Attribute { location: u32, binding: u32 = 0, format: u32 = 109, offset: u32 }
+@repr(C) @derive(Copy)
+priv struct LightRange { stages: u32 = 16, offset: u32 = 0, size: u32 = 16 }
+
+priv fn instance_input(mut arena: Scratch) -> VertexInput needs { std.Unsafe } fails { LoaderError } {
+    let stride = std.mem.size_of<ironcomet.render.InstanceData>().to_u32()
+    let bindings = pin(mut arena,VertexBinding { stride })?
+    let attributes = pin(mut arena,[
+        Attribute { location:0,offset:0 }, Attribute { location:1,offset:16 },
+        Attribute { location:2,offset:32 }, Attribute { location:3,offset:48,format:100 }
+    ])?
+    VertexInput { binding_count:1,bindings,attribute_count:4,attributes }
+}
+
+priv const CAPACITY: u64 = 8192
+priv linear struct Renderer {
+    art: Texture, font: Texture, instances: MappedBuffer, target: Image
+    image_view: u64, pass: u64, framebuffer: u64, layout: u64, over: u64, add: u64
+}
+
+priv fn load_atlas(ctx: Context, path: str, width: u32, height: u32) -> Texture needs { std.sys.Fs, Storage, Graphics, Gpu, Discovery, std.Unsafe } fails { LoaderError, std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded(path,ironcomet.qoi.MAX_FILE)?
+    let bitmap = ironcomet.qoi.decode(bytes) catch { err => fail LoaderError.InvalidTexture("$path: $err"), }
+    if bitmap.width != width || bitmap.height != height { fail LoaderError.InvalidTexture("$path: expected ${width}x$height") }
+    open_texture(ctx,bitmap)?
+}
+
+priv fn open_renderer(ctx: Context) -> Renderer needs { std.sys.Fs, Storage, Graphics, Gpu, Discovery, std.Unsafe } fails { LoaderError, std.sys.IoError } {
+    let device = ctx.device
+    let base = Discovery.allocate(SCRATCH_BYTES)
+    if base == 0 { fail LoaderError.AllocationFailed }
+    let arena = Scratch { base }
+    defer release_scratch(move arena)
+    let art = load_atlas(ctx,"data/orbit.qoi",256,256)?
+    errdefer close_texture(ctx,move art)
+    let font = load_atlas(ctx,"data/type.qoi",128,32)?
+    errdefer close_texture(ctx,move font)
+    let instances = mapped_buffer(ctx,CAPACITY*std.mem.size_of<ironcomet.render.InstanceData>(),128)?
+    errdefer close_buffer(ctx,move instances)
+    let target = rgba_image(ctx,WIDTH,HEIGHT,17)?
+    errdefer close_image(ctx,move target)
+    let image_view: u64 = 0
+    check("target view",Graphics.create_image_view(device,ViewInfo { image:target.handle },0,mut image_view))?
+    errdefer Graphics.destroy_image_view(device,image_view,0)
+    let pass = color_pass(device,mut arena)?
+    errdefer Graphics.destroy_render_pass(device,pass,0)
+    let attachments = pin(mut arena,image_view)?
+    let fb = FramebufferInfo { render_pass:pass,attachments,width:WIDTH,height:HEIGHT }
+    let framebuffer: u64 = 0
+    check("quad framebuffer",Graphics.create_framebuffer(device,fb,0,mut framebuffer))?
+    errdefer Graphics.destroy_framebuffer(device,framebuffer,0)
+    // Both atlases have identically defined set layouts.
+    let sets = pin(mut arena,art.binding.layout)?
+    let ranges = pin(mut arena,LightRange {})?
+    let info = LayoutInfo { set_count:1,sets,push_count:1,ranges }
+    let layout: u64 = 0
+    check("quad layout",Graphics.create_pipeline_layout(device,info,0,mut layout))?
+    errdefer Graphics.destroy_pipeline_layout(device,layout,0)
+    let over = capture_pipeline("quad",false,device,layout,pass,mut arena)?
+    errdefer Graphics.destroy_pipeline(device,over,0)
+    let add = capture_pipeline("quad",true,device,layout,pass,mut arena)?
+    Renderer { art,font,instances,target,image_view,pass,framebuffer,layout,over,add }
+}
+
+priv fn close_renderer(ctx: Context, move renderer: Renderer) needs { Graphics, Storage } {
+    let Renderer { art,font,instances,target,image_view,pass,framebuffer,layout,over,add } = move renderer
+    Graphics.destroy_pipeline(ctx.device,add,0)
+    Graphics.destroy_pipeline(ctx.device,over,0)
+    Graphics.destroy_pipeline_layout(ctx.device,layout,0)
+    Graphics.destroy_framebuffer(ctx.device,framebuffer,0)
+    Graphics.destroy_render_pass(ctx.device,pass,0)
+    Graphics.destroy_image_view(ctx.device,image_view,0)
+    close_image(ctx,move target)
+    close_buffer(ctx,move instances)
+    close_texture(ctx,move font)
+    close_texture(ctx,move art)
+}
+
+// Single-flight contract: submit_and_wait completes before the next frame can
+// rewrite this mapped vertex binding. No references survive frame submission.
+priv fn record_scene(ctx: Context, renderer: Renderer, scene: ironcomet.render.Scene, mut arena: Scratch) -> u64 needs { Storage, Graphics, Gpu, std.Unsafe } fails { LoaderError } {
+    let frame = ironcomet.render.prepare(scene.items)
+    let count = frame.instances.len()
+    if count > renderer.instances.size / std.mem.size_of<ironcomet.render.InstanceData>() { fail LoaderError.InstanceOverflow }
+    let mapped = std.ffi.MutPtr.from_raw<ironcomet.render.InstanceData>(renderer.instances.address)
+    for i in 0..count { mapped.write_at(i,frame.instances[i]) }
+    flush_host(ctx,renderer.instances)?
+    let area = Rect { width:WIDTH,height:HEIGHT }
+    let clears = pin(mut arena,ClearColor { red:0.035,green:0.055,blue:0.12 })?
+    let info = PassBegin { render_pass:renderer.pass,framebuffer:renderer.framebuffer,area,clears }
+    begin_commands(ctx)?
+    let cmd = ctx.command
+    Graphics.cmd_begin_render_pass(cmd,info,0)
+    Graphics.cmd_bind_vertices(cmd,0,1,[renderer.instances.handle],[0])
+    Graphics.cmd_push(cmd,renderer.layout,16,0,16,scene.light)
+    for batch in frame.batches {
+        let pipeline = if batch.blend == .Add { renderer.add } else { renderer.over }
+        let set = if batch.atlas == .Art { renderer.art.binding.descriptor } else { renderer.font.binding.descriptor }
+        Graphics.cmd_bind_pipeline(cmd,0,pipeline)
+        Graphics.cmd_bind_sets(cmd,0,renderer.layout,0,1,[set],0,0)
+        Graphics.cmd_draw(cmd,6,batch.count,0,batch.first)
+    }
+    Graphics.cmd_end_render_pass(cmd)
+    frame.batches.len()
+}
+
+test "quad vertex input and push constants ABI" {
+    assert std.mem.size_of<VertexBinding>() == 12
+    assert std.mem.size_of<Attribute>() == 16
+    assert std.mem.size_of<LightRange>() == 12
+    assert std.mem.size_of<ironcomet.render.InstanceData>() == 52
+    assert std.mem.size_of<ironcomet.render.Light>() == 16
+}

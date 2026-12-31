@@ -1,0 +1,186 @@
+namespace ironcomet.art
+
+// Offline masters. Packed straight RRGGBBAA; repeat edge texels into a
+// one-pixel gutter, including the four corners. No mipmaps in these atlases.
+priv struct Sheet { width: u32, height: u32, data: Vec<u32> }
+priv fn put(mut s: Sheet, x: u32, y: u32, color: u32) {
+    s.data[(y * s.width + x).to_u64()] = color
+}
+priv fn pad(mut s: Sheet, x: u32, y: u32, w: u32, h: u32) {
+    for row in 0..(h + 2).to_u64() {
+        for col in 0..(w + 2).to_u64() {
+            let sx = x - 1 + std.num.clamp(col.to_u32(), 1, w)
+            let sy = y - 1 + std.num.clamp(row.to_u32(), 1, h)
+            let pixel = s.data[(sy * s.width + sx).to_u64()]
+            put(mut s, x + col.to_u32() - 1, y + row.to_u32() - 1, pixel)
+        }
+    }
+}
+
+priv fn save(s: Sheet, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("qoif")
+    bytes.push_u32_be(s.width)
+    bytes.push_u32_be(s.height)
+    bytes.push_bytes([4,0])
+    let prev: u32 = 255
+    let run: u8 = 0
+    for pixel in s.data {
+        if pixel == prev {
+            run += 1
+            if run == 62 {
+                bytes.push_byte(253)
+                run = 0
+            }
+        } else {
+            if run > 0 {
+                bytes.push_byte(191 + run)
+                run = 0
+            }
+            bytes.push_byte(255)
+            bytes.push_u32_be(pixel)
+            prev = pixel
+        }
+    }
+    if run > 0 { bytes.push_byte(191 + run) }
+    bytes.push_u64_be(1)
+    std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move bytes))?
+}
+
+priv fn stamp(mut s: Sheet, x: u32, y: u32, w: u32, h: u32, rows: [str]) {
+    let inks: [u32; 12] = [0,0x15172fff,0x39355aff,0x757399ff,0xc6d6e6ff,0xfff6ddff,0xef4a49ff,0xff9d42ff,0xffed8aff,0x036c96ff,0x17e3ffff,0xbffeffff]
+    for j in 0..rows.len() {
+        for i in 0..rows[j].len() {
+            let k = std.bytes.find_byte(b".123456789ab", 0, 12, rows[j].byte(i))
+            put(mut s, x + i.to_u32(), y + j.to_u32(), inks[k])
+        }
+    }
+    pad(mut s, x, y, w, h)
+}
+
+priv fn ships(mut s: Sheet) {
+    stamp(mut s,129,65,40,20,[
+        ".....66", ".....6766", "......675466", ".......66554466", ".......1265544466",
+        "...33222112355444411111", "..455555443235551abbaa911", ".644333344555511baaa99991144",
+        "12222111234444445555555555555444", "ab94333334446666666666666665555554444",
+        "ba93322223334444666666666666666666666666", "1222111111223333344444444433333333322",
+        ".6444444332221111122222222222222", "..32222222123333321111111111",
+        "......113344445551111", ".....344555556622", "...45555566622", "..466666622", ".666662", "662"])
+    stamp(mut s,129,89,24,16,[
+        "....6666", ".....6776666....2222", "......665544662233222", "..1111122444555544311",
+        ".133344442223333221111", "122222222111222111166621", "166666611111111166787621", ".1777887666111166787621",
+        "..166666661122222666621", "...1222112233443322221", "....11123345554432111", "......455544332211",
+        ".....6676622....2111", "....67662", "...662", "..61"])
+    stamp(mut s,129,109,14,10,["............99","........9999aa","......99aaaabb","..999aaaabbbbb","9aaaaabbbbbbbb","....999aabbbbb",".......999aaab","...........999"])
+    stamp(mut s,145,109,14,10,["..........9","...........999",".........99aaa","......99aaaabb","...99aaabbbbbb",".....99aaabbbb",".........999aa",".............9"])
+    stamp(mut s,161,109,14,10,[".............9","......999...99",".........99aaa","....999aaabbbb",".99aaaaabbbbbb",".....999aabbbb","..99.....99aaa",".............9"])
+}
+
+priv fn sky(mut s: Sheet) {
+    // Banded crescent with a cool shadow and a sunlit upper rim.
+    for j in 0..126 {
+        for i in 0..126 {
+            let x = i.to_f32() - 62.5
+            let y = j.to_f32() - 62.5
+            let r = x*x + y*y
+            if r > 3906.25 { continue }
+            let z = std.f32.sqrt(3906.25 - r)
+            let lat = y + x * 0.29 + z * 0.22
+            let wave = std.f32.sin(lat * 0.5 + std.f32.sin(x * 0.2))
+            let light = -x * 0.45 - y - z * 0.57 + wave * 4.0
+            let c: u32 = if r > 3700.0 && light > 10.0 { 0xffdaafff }
+                else if light > 47.0 { 0xff9b79ff } else if light > 33.0 { 0xed626fff }
+                else if light > 17.0 { 0xc44672ff } else if light > 2.0 { 0x8b376aff }
+                else if light > -9.0 { 0x5a3066ff } else if wave > 0.5 { 0x392858ff } else { 0x302451ff }
+            put(mut s, i.to_u32()+1, j.to_u32()+1, c)
+        }
+    }
+    pad(mut s,1,1,126,126)
+    for j in 0..62 {
+        for i in 0..62 {
+            let x = i.to_f32() - 30.5
+            let y = j.to_f32() - 30.5
+            let t = std.num.max(0.0, 1.0 - std.f32.sqrt(x*x+y*y)/31.0)
+            put(mut s,129+i.to_u32(),1+j.to_u32(),0xffffff00 | (255.0*t*t*t).to_u32())
+        }
+    }
+    pad(mut s,129,1,62,62)
+    put(mut s,193,1,0xffffffff)
+    pad(mut s,193,1,1,1)
+    stamp(mut s,200,1,7,7,["...3","...4","..454","3455543","..454","...4","...3"])
+    for j in 0..120 {
+        let t = j.to_u32()/3
+        let c = ((12+t*2)<<24) | ((13+t)<<16) | ((36+t*2)<<8) | 255
+        put(mut s,180,129+j.to_u32(),c)
+    }
+    pad(mut s,180,129,1,120)
+}
+
+priv fn industry(mut s: Sheet) {
+    for i in 0..126 {
+        let x = i.to_f32()
+        let ridge = (26.0 + 9.0*std.f32.sin(x*0.1) + 7.0*std.f32.sin(x*0.25) + 3.0*std.f32.sin(x*0.8)).to_u64()
+        for j in ridge..60 {
+            let ink: u32 = if j < ridge + 2 { 0xffbcddff } else { 0xd6cdfaff }
+            put(mut s,1+i.to_u32(),129+j.to_u32(),ink)
+        }
+    }
+    pad(mut s,1,129,126,60)
+    for j in 0..48 {
+        for i in 0..96 {
+            let x = i % 48
+            let color: u32 = if j == 0 { 0xba799bff } else if j < 3 { 0x513e69ff }
+                else if j < 6 && x > 4 && x < 20 { 0xff9864ff }
+                else if j < 8 || x < 2 || x > 45 || j == 29 { 0x12152aff }
+                else if j == 8 || x == 2 { 0x453658ff }
+                else if j < 23 && x > 8 && x < 40 && (x+j)%5 < 2 { 0x16152aff }
+                else if j > 31 && (x+j)%12 < 6 && x > 5 && x < 42 { 0x966051ff }
+                else { 0x29233eff }
+            put(mut s,1+i.to_u32(),193+j.to_u32(),color)
+        }
+    }
+    pad(mut s,1,193,96,48)
+    for j in 0..96 {
+        for i in 0..36 {
+            let x = if i < 18 { i } else { 35-i }
+            if j < 17 && x < 17 { continue }
+            if j >= 17 && j < 29 && x < 5 { continue }
+            if j >= 29 && j < 82 && x < 11 && (i+j)%23 > 3 { continue }
+            let c: u32 = if j < 3 || (j == 22 && i%4 != 0) { 0xff6d63ff }
+                else if j == 17 || j == 27 || j == 82 { 0x71527fff }
+                else if x == 12 || j%15 == 0 { 0x39325aff } else { 0x1a1837ff }
+            put(mut s,131+i.to_u32(),129+j.to_u32(),c)
+        }
+    }
+    pad(mut s,131,129,36,96)
+    // Adjacent high-contrast tiles for edge and flip regression tests.
+    stamp(mut s,190,129,4,2,["67ab","a765"])
+    stamp(mut s,196,129,4,2,["8888","8888"])
+}
+
+pub fn main() needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let s = Sheet { width: 256, height: 256, data: Vec.filled(65536,0) }
+    sky(mut s)
+    ships(mut s)
+    industry(mut s)
+    save(s,"data/orbit.qoi")?
+    let font = Sheet { width: 128, height: 32, data: Vec.filled(4096,0) }
+    let lines = std.sys.Fs.read_text("source-art/glyphs.txt")?
+    let rows = lines.lines()
+    for i in 0..ironcomet.render.GLYPHS.len() {
+        if i >= rows.len() || rows[i].len() != 22 || rows[i].byte(21) != ironcomet.render.GLYPHS.byte(i) {
+            fail std.Malformed { at: i }
+        }
+        let x = 1 + (i%16).to_u32()*8
+        let y = 1 + (i/16).to_u32()*10
+        for j in 0..7 {
+            let bits = std.num.parse_u32(rows[i][j*3..j*3+2])?
+            if bits > 31 { fail std.Malformed { at: i } }
+            for k in 0..5 {
+                if (bits & (16 >> k.to_u32())) != 0 { put(mut font,x+k.to_u32(),y+j.to_u32(),0xffffffff) }
+            }
+        }
+        pad(mut font,x,y,5,7)
+    }
+    save(font,"data/type.qoi")?
+}

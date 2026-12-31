@@ -21,6 +21,12 @@ Package {
             "vkCmdBeginRenderPass", "vkCmdBindPipeline",
             "vkCmdDraw", "vkCmdEndRenderPass",
             "vkCmdCopyImageToBuffer", "vkCmdPipelineBarrier",
+            "vkCmdBindVertexBuffers", "vkCmdPushConstants", "vkCmdBlitImage",
+            "vkCmdClearColorImage", "vkGetPhysicalDeviceFormatProperties",
+            "vkCmdCopyBufferToImage", "vkCreateSampler", "vkDestroySampler",
+            "vkCreateDescriptorSetLayout", "vkDestroyDescriptorSetLayout",
+            "vkCreateDescriptorPool", "vkDestroyDescriptorPool", "vkAllocateDescriptorSets",
+            "vkUpdateDescriptorSets", "vkCmdBindDescriptorSets",
             "malloc", "free", "puts", "ironcomet_debug"]
         linux: Link { libs: ["vulkan"] }
     }

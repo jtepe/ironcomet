@@ -45,7 +45,12 @@ pub enum LoaderError {
     InjectedAfterFence
     MappingMismatch
     InvalidShader(str)
+    InvalidTexture(str)
     ScratchOverflow
+    UnsupportedBlit
+    InvalidExtent
+    InvalidArguments(str)
+    InstanceOverflow
 }
 
 priv fn check(operation: str, result: i32) fails { LoaderError } {

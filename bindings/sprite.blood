@@ -1,0 +1,135 @@
+namespace ironcomet.vk
+
+// Vulkan 1.0 LP64. One mip, one layer, no ownership transfer between queues.
+@repr(C) @derive(Copy)
+priv struct ImageBarrier {
+    kind: u32 = 45, next: u64 = 0
+    src_access: u32, dst_access: u32, old_layout: u32, new_layout: u32
+    src_family: u32 = std.u32.MAX, dst_family: u32 = std.u32.MAX, image: u64
+    aspect: u32 = 1, base_level: u32 = 0, levels: u32 = 1, base_layer: u32 = 0, layers: u32 = 1
+}
+
+// Nearest filtering, normalized coordinates, clamp to edge on all axes.
+@repr(C)
+priv struct SamplerInfo {
+    kind: u32 = 31, next: u64 = 0, flags: u32 = 0
+    mag: u32 = 0, min_filter: u32 = 0, mipmap: u32 = 0
+    u: u32 = 2, v: u32 = 2, w: u32 = 2, bias: f32 = 0.0
+    anisotropic: u32 = 0, anisotropy: f32 = 1.0, compare: u32 = 0, compare_op: u32 = 0
+    min_lod: f32 = 0.0, max_lod: f32 = 0.0, border: u32 = 0, unnormalized: u32 = 0
+}
+
+// Binding zero: one combined image sampler, fragment stage only.
+@repr(C) @derive(Copy)
+priv struct TextureSlot {
+    binding: u32 = 0, descriptor_type: u32 = 1, count: u32 = 1, stages: u32 = 16, immutable: u64 = 0
+}
+@repr(C) @derive(Copy)
+priv struct SetLayoutInfo {
+    kind: u32 = 32, next: u64 = 0, flags: u32 = 0, count: u32 = 1, bindings: u64
+}
+@repr(C) @derive(Copy)
+priv struct PoolSize { descriptor_type: u32 = 1, count: u32 = 1 }
+@repr(C) @derive(Copy)
+priv struct DescriptorPoolInfo {
+    kind: u32 = 33, next: u64 = 0, flags: u32 = 0, max_sets: u32 = 1, count: u32 = 1, sizes: u64
+}
+@repr(C) @derive(Copy)
+priv struct SetAllocation {
+    kind: u32 = 34, next: u64 = 0, pool: u64, count: u32 = 1, layouts: u64
+}
+@repr(C) @derive(Copy)
+priv struct SampledImage { sampler: u64, image_view: u64, layout: u32 = 5 }
+@repr(C) @derive(Copy)
+priv struct DescriptorWrite {
+    kind: u32 = 35, next: u64 = 0, descriptor: u64, binding: u32 = 0, element: u32 = 0
+    count: u32 = 1, descriptor_type: u32 = 1, images: u64, buffers: u64 = 0, views: u64 = 0
+}
+
+@derive(Copy)
+priv struct TextureBinding { layout: u64, descriptor: u64 }
+
+priv fn upload(ctx: Context, texture: Image, bitmap: ironcomet.qoi.Bitmap, mut arena: Scratch) needs { Storage, Gpu, Discovery, Graphics, std.Unsafe } fails { LoaderError } {
+    let size = bitmap.width.to_u64() * bitmap.height.to_u64() * 4
+    if size != bitmap.pixels.len() { fail LoaderError.MappingMismatch }
+    let source = mapped_buffer(ctx, size, 1)?
+    defer close_buffer(ctx, move source)
+    // The mapped allocation covers exactly the requested byte range or more.
+    let dest = std.ffi.MutPtr.from_raw<u8>(source.address)
+    for i in 0..size { dest.write_at(i, bitmap.pixels[i]) }
+    flush_host(ctx, source)?
+    let image = texture.handle
+    let before = pin(mut arena, ImageBarrier { image, src_access: 0, dst_access: 4096, old_layout: 0, new_layout: 7 })?
+    let after = pin(mut arena, ImageBarrier { image, src_access: 4096, dst_access: 32, old_layout: 7, new_layout: 5 })?
+    let copy_info = ImageCopy { width: bitmap.width, height: bitmap.height }
+    begin_commands(ctx)?
+    // TOP -> TRANSFER -> FRAGMENT_SHADER; fence before releasing source.
+    Graphics.cmd_pipeline_barrier(ctx.command, 1, 4096, 0, 0, 0, 0, 0, 1, before)
+    Graphics.cmd_copy_buffer_to_image(ctx.command, source.handle, image, 7, 1, copy_info)
+    Graphics.cmd_pipeline_barrier(ctx.command, 4096, 128, 0, 0, 0, 0, 0, 1, after)
+    submit_and_wait(ctx)?
+}
+
+priv linear struct Texture {
+    texture: Image, image_view: u64, sampler: u64, pool: u64, binding: TextureBinding
+}
+
+priv fn open_texture(ctx: Context, bitmap: ironcomet.qoi.Bitmap) -> Texture needs { Storage, Gpu, Discovery, Graphics, std.Unsafe } fails { LoaderError } {
+    let base = Discovery.allocate(SCRATCH_BYTES)
+    if base == 0 { fail LoaderError.AllocationFailed }
+    let arena = Scratch { base }
+    defer release_scratch(move arena)
+    let device = ctx.device
+    let texture = rgba_image(ctx, bitmap.width, bitmap.height, 6)?
+    errdefer close_image(ctx, move texture)
+    upload(ctx, texture, bitmap, mut arena)?
+    let image_view: u64 = 0
+    let info = ViewInfo { image: texture.handle }
+    check("vkCreateImageView", Graphics.create_image_view(device, info, 0, mut image_view))?
+    errdefer Graphics.destroy_image_view(device, image_view, 0)
+    let sampler: u64 = 0
+    check("vkCreateSampler", Graphics.create_sampler(device, SamplerInfo {}, 0, mut sampler))?
+    errdefer Graphics.destroy_sampler(device, sampler, 0)
+    let layout: u64 = 0
+    let layout_info = SetLayoutInfo { bindings: pin(mut arena, TextureSlot {})? }
+    check("vkCreateDescriptorSetLayout", Graphics.create_set_layout(device, layout_info, 0, mut layout))?
+    errdefer Graphics.destroy_set_layout(device, layout, 0)
+    let pool: u64 = 0
+    let pool_info = DescriptorPoolInfo { sizes: pin(mut arena, PoolSize {})? }
+    check("vkCreateDescriptorPool", Graphics.create_descriptor_pool(device, pool_info, 0, mut pool))?
+    // Destroying the pool frees its descriptor after the draw fence.
+    errdefer Graphics.destroy_descriptor_pool(device, pool, 0)
+    let descriptor: u64 = 0
+    let allocation = SetAllocation { pool, layouts: pin(mut arena, layout)? }
+    check("vkAllocateDescriptorSets", Graphics.allocate_set(device, allocation, mut descriptor))?
+    let images = pin(mut arena, SampledImage { sampler, image_view })?
+    Graphics.update_set(device, 1, DescriptorWrite { descriptor, images }, 0, 0)
+    Texture { texture, image_view, sampler, pool, binding: TextureBinding { layout, descriptor } }
+}
+
+priv fn close_texture(ctx: Context, move value: Texture) needs { Storage, Graphics } {
+    let Texture { texture, image_view, sampler, pool, binding } = move value
+    Graphics.destroy_descriptor_pool(ctx.device, pool, 0)
+    Graphics.destroy_set_layout(ctx.device, binding.layout, 0)
+    Graphics.destroy_sampler(ctx.device, sampler, 0)
+    Graphics.destroy_image_view(ctx.device, image_view, 0)
+    close_image(ctx, move texture)
+}
+
+priv fn draw_sprite(ctx: Context, target: Image, staging: MappedBuffer, bitmap: ironcomet.qoi.Bitmap) needs { Storage, Gpu, Discovery, Graphics, std.Unsafe, std.sys.Fs } fails { LoaderError, std.sys.IoError } {
+    let value = open_texture(ctx, bitmap)?
+    defer close_texture(ctx, move value)
+    draw_capture(ctx, target, staging, .Some(value.binding))?
+}
+
+test "Vulkan texture LP64 layouts" {
+    assert std.mem.size_of<ImageBarrier>() == 72
+    assert std.mem.size_of<SamplerInfo>() == 80
+    assert std.mem.size_of<TextureSlot>() == 24
+    assert std.mem.size_of<SetLayoutInfo>() == 32
+    assert std.mem.size_of<PoolSize>() == 8
+    assert std.mem.size_of<DescriptorPoolInfo>() == 40
+    assert std.mem.size_of<SetAllocation>() == 40
+    assert std.mem.size_of<SampledImage>() == 24
+    assert std.mem.size_of<DescriptorWrite>() == 64
+}

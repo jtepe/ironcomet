@@ -1,0 +1,35 @@
+_ ff00ff00
+. ff602040
++ ffa03080
+R ff5a36ff
+D 47588dff
+B 182544ff
+S 90adcfff
+W eaf7ffff
+C 28decfff
+H aafff4ff
+
+_____________.+.________________
+_____________+R+________________
+_____________.+.________________
+______________D_________________
+_______WW_____D______WW_________
+______WSSW__WWWWWW__WSSW________
+______WSDSWWSSSSSSWWSDSW________
+______SDWSSWWWWWWWWSSWDS________
+_____DWSSWBBBBBBBBBBWSSWD_______
+____DWSWBBBDCCCCDDBBBBWSWD______
+____WSSBBDDCHHHHCCDDDBBSSW______
+___WSSSBDDCHHCCCCCCDDDBSSSW_____
+__WSSDSBDDDCCCCCCCDDDDBSDSSW____
+_.WSDDSWBDDDDDDDDDDDDBWSDDSW.___
+_+RRRDSSWWBBBBBBBBBBWWSSDRRR+___
+_.DRRDSSSSWWWWWWWWWWSSSSDRRD.___
+___DD_DDSDDSSSSSSSSDDSDD_DD_____
+_______DDDDDRRRRRRDDDDD_________
+________SSSDDDDDDDDSSS__________
+________DD_D______D_DD__________
+________++__________++__________
+________RR__________RR__________
+________++__________++__________
+________..__________..__________

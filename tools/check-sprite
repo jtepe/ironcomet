@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tools/check-triangle
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+for asset in "$tmp/missing.qoi" package.blood; do
+    if tools/lavapipe ./ironcomet --sprite "$tmp/bad.tga" "$asset" > "$tmp/error" 2>&1; then
+        echo "Unexpected success for $asset" >&2; exit 1
+    fi
+    grep -F "$asset" "$tmp/error"
+    test ! -e "$tmp/bad.tga"
+done
+for run in 1 2; do
+    log=$tmp/$run.log
+    if ! VK_LAYER_VALIDATE_SYNC=1 timeout 45s tools/lavapipe ./ironcomet --sprite "$tmp/$run.tga" > "$log" 2>&1 ||
+       ! grep -q '^Validation: true, debug utils: true' "$log" ||
+       grep -Eqi 'Vulkan debug:|VUID-|Validation (Error|Warning)|SYNC-HAZARD|ERROR:' "$log"; then
+        cat "$log" >&2; exit 1
+    fi
+done
+cmp "$tmp/1.tga" "$tmp/2.tga"
+# Independent oracle: read the text master, never the QOI or shader output as reference.
+python3 - "$tmp" <<'PY'
+from pathlib import Path
+import struct, sys, zlib
+folder = Path(sys.argv[1])
+file = (folder/'1.tga').read_bytes()
+w,h = 1280,720
+if file[:18] != struct.pack('<BBB9xHHBB',0,0,2,w,h,32,40) or len(file) != 18 + 4*w*h:
+    sys.exit('Unexpected TGA layout')
+colors, art = Path('source-art/beacon.txt').read_text().strip().split('\n\n')
+palette = {key: bytes.fromhex(value) for key,value in map(str.split,colors.splitlines())}
+rows = art.splitlines()
+if len(rows)!=24 or any(len(row)!=32 for row in rows): sys.exit('Invalid text master')
+bg = (9,14,31)
+def over(pixel):
+    a = pixel[3]
+    return tuple((s*a + d*(255-a)+127)//255 for s,d in zip(pixel,bg))
+expected = {key:over(value) for key,value in palette.items()}
+png_rows = bytearray()
+for y in range(h):
+    png_rows.append(0)
+    for x in range(w):
+        key = rows[(y-168)//15][(x-384)//15] if 384<=x<864 and 168<=y<528 else '_'
+        offset = 18 + 4*(y*w+x)
+        b,g,r,a = file[offset:offset+4]
+        rgb = (r,g,b)
+        tolerance = int(0 < palette[key][3] < 255)
+        if a != 255 or max(abs(v-ref) for v,ref in zip(rgb,expected[key])) > tolerance:
+            sys.exit(f'Pixel {x},{y}: {rgb}, alpha {a}, expected {expected[key]}, alpha 255')
+        png_rows.extend(rgb)
+def chunk(name,data):
+    return struct.pack('>I',len(data))+name+data+struct.pack('>I',zlib.crc32(name+data))
+header = struct.pack('>IIBBBBB',w,h,8,2,0,0,0)
+(folder/'preview.png').write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',header)+chunk(b'IDAT',zlib.compress(png_rows))+chunk(b'IEND',b''))
+print('PASS: 921600 pixels, 15x nearest, straight alpha, identical captures, no validation diagnostics')
+PY
+mv "$tmp/1.tga" artifacts/sprite.tga
+mv "$tmp/preview.png" artifacts/sprite.png

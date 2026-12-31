@@ -54,19 +54,26 @@ priv fn color_pass(device: u64, mut arena: Scratch) -> u64 needs { Graphics, std
     handle
 }
 
-priv fn triangle_pipeline(device: u64, layout: u64, render_pass: u64, mut arena: Scratch) -> u64 needs { Graphics, Discovery, std.Unsafe, std.sys.Fs } fails { LoaderError, std.sys.IoError } {
-    let vertex = shader(device, "data/shaders/triangle.vert.spv")?
+priv fn capture_pipeline(name_base: str, additive: bool, device: u64, layout: u64, render_pass: u64, mut arena: Scratch) -> u64 needs { Graphics, Discovery, std.Unsafe, std.sys.Fs } fails { LoaderError, std.sys.IoError } {
+    let vertex = shader(device, "data/shaders/$name_base.vert.spv")?
     defer Graphics.destroy_shader_module(device, vertex, 0)
-    let fragment = shader(device, "data/shaders/triangle.frag.spv")?
+    let fragment = shader(device, "data/shaders/$name_base.frag.spv")?
     defer Graphics.destroy_shader_module(device, fragment, 0)
     let name = std.ffi.CStr.as_ptr(c"main")
     let stages = pin(mut arena, [StageInfo { stage: 1, module: vertex, name }, StageInfo { stage: 16, module: fragment, name }])?
     let viewports = pin(mut arena, Viewport { width: WIDTH.to_f32(), height: HEIGHT.to_f32() })?
     let scissors = pin(mut arena, Rect { width: WIDTH, height: HEIGHT })?
-    let attachments = pin(mut arena, BlendAttachment {})?
+    // Straight source over destination; keep opaque target alpha opaque.
+    let blend = if additive {
+        BlendAttachment { enable: 1, src_color: 6, dst_color: 1, src_alpha: 0, dst_alpha: 1 }
+    } else if name_base != "triangle" {
+        BlendAttachment { enable: 1, src_color: 6, dst_color: 7, src_alpha: 1, dst_alpha: 7 }
+    } else { BlendAttachment {} }
+    let attachments = pin(mut arena, blend)?
+    let input = if name_base == "quad" { instance_input(mut arena)? } else { VertexInput {} }
     let info = PipelineInfo {
         stages, layout, render_pass,
-        vertex_input: pin(mut arena, VertexInput {})?,
+        vertex_input: pin(mut arena, input)?,
         assembly: pin(mut arena, Assembly {})?,
         viewport: pin(mut arena, ViewportInfo { viewports, scissors })?,
         raster: pin(mut arena, Raster {})?,
@@ -78,7 +85,7 @@ priv fn triangle_pipeline(device: u64, layout: u64, render_pass: u64, mut arena:
     handle
 }
 
-priv fn draw_triangle(ctx: Context, target: Image, staging: MappedBuffer) needs { Gpu, Discovery, Graphics, std.Unsafe, std.sys.Fs } fails { LoaderError, std.sys.IoError } {
+priv fn draw_capture(ctx: Context, target: Image, staging: MappedBuffer, texture: Option<TextureBinding>) needs { Gpu, Discovery, Graphics, std.Unsafe, std.sys.Fs } fails { LoaderError, std.sys.IoError } {
     let base = Discovery.allocate(SCRATCH_BYTES)
     if base == 0 { fail LoaderError.AllocationFailed }
     let arena = Scratch { base }
@@ -95,10 +102,14 @@ priv fn draw_triangle(ctx: Context, target: Image, staging: MappedBuffer) needs 
     let framebuffer: u64 = 0
     check("vkCreateFramebuffer", Graphics.create_framebuffer(device, fb_info, 0, mut framebuffer))?
     defer Graphics.destroy_framebuffer(device, framebuffer, 0)
+    let layout_info = if texture is .Some(t) {
+        LayoutInfo { set_count: 1, sets: pin(mut arena, t.layout)? }
+    } else { LayoutInfo {} }
     let layout: u64 = 0
-    check("vkCreatePipelineLayout", Graphics.create_pipeline_layout(device, LayoutInfo {}, 0, mut layout))?
+    check("vkCreatePipelineLayout", Graphics.create_pipeline_layout(device, layout_info, 0, mut layout))?
     defer Graphics.destroy_pipeline_layout(device, layout, 0)
-    let pipeline = triangle_pipeline(device, layout, render_pass, mut arena)?
+    let shader_name = if texture.is_some() { "sprite" } else { "triangle" }
+    let pipeline = capture_pipeline(shader_name, false, device, layout, render_pass, mut arena)?
     defer Graphics.destroy_pipeline(device, pipeline, 0)
 
     let area = Rect { width: WIDTH, height: HEIGHT }
@@ -108,26 +119,31 @@ priv fn draw_triangle(ctx: Context, target: Image, staging: MappedBuffer) needs 
     let cmd = ctx.command
     Graphics.cmd_begin_render_pass(cmd, pass_info, 0)
     Graphics.cmd_bind_pipeline(cmd, 0, pipeline)
-    Graphics.cmd_draw(cmd, 3, 1, 0, 0)
+    if texture is .Some(t) {
+        Graphics.cmd_bind_sets(cmd, 0, layout, 0, 1, [t.descriptor], 0, 0)
+        Graphics.cmd_draw(cmd, 6, 1, 0, 0)
+    } else {
+        Graphics.cmd_draw(cmd, 3, 1, 0, 0)
+    }
     Graphics.cmd_end_render_pass(cmd)
     // The render pass's final layout and external dependency make the color
     // writes available to this tightly packed copy. Make its writes host-visible.
     let copy = ImageCopy { width: WIDTH, height: HEIGHT }
     Graphics.cmd_copy_image_to_buffer(cmd, target.handle, 6, staging.handle, 1, copy)
-    Graphics.cmd_pipeline_barrier(cmd, 4096, 16384, 0, 1, HostBarrier {}, 0, 0, 0, 0)
+    Graphics.cmd_pipeline_barrier(cmd, 4096, 16384, 0, 1, pin(mut arena, HostBarrier {})?, 0, 0, 0, 0)
     submit_and_wait(ctx)?
 }
 
 // Uncompressed 32-bit true-color TGA: origin top left, eight alpha bits.
-priv fn save_tga(staging: MappedBuffer, path: str) needs { std.Unsafe, std.sys.Fs } fails { std.sys.IoError, LoaderError } {
-    let size = WIDTH.to_u64() * HEIGHT.to_u64() * 4
+priv fn save_tga(staging: MappedBuffer, path: str, width: u32, height: u32) needs { std.Unsafe, std.sys.Fs } fails { std.sys.IoError, LoaderError } {
+    let size = width.to_u64() * height.to_u64() * 4
     if staging.size < size { fail LoaderError.MappingMismatch }
     let out: Vec<u8> = Vec.filled(18 + size, 0)
     out[2] = 2
-    out[12] = (WIDTH & 255).to_u8()
-    out[13] = (WIDTH >> 8).to_u8()
-    out[14] = (HEIGHT & 255).to_u8()
-    out[15] = (HEIGHT >> 8).to_u8()
+    out[12] = (width & 255).to_u8()
+    out[13] = (width >> 8).to_u8()
+    out[14] = (height & 255).to_u8()
+    out[15] = (height >> 8).to_u8()
     out[16] = 32
     out[17] = 40
     let rgba = std.ffi.Ptr.from_raw<u8>(staging.address)
@@ -141,7 +157,7 @@ priv fn save_tga(staging: MappedBuffer, path: str) needs { std.Unsafe, std.sys.F
     std.sys.Fs.write(path, out)?
 }
 
-pub fn triangle(extensions: [Extension], layers: [Layer], path: str) needs { Loader, Discovery, Gpu, Graphics, Storage, std.Unsafe, std.sys.Stdio, std.sys.Fs } fails { LoaderError, std.sys.IoError } {
+pub fn capture(extensions: [Extension], layers: [Layer], path: str, bitmap: Option<ironcomet.qoi.Bitmap>) needs { Loader, Discovery, Gpu, Graphics, Storage, std.Unsafe, std.sys.Stdio, std.sys.Fs } fails { LoaderError, std.sys.IoError } {
     let session = open_session(extensions, layers)?
     defer close_session(move session)
     let choice = inspect(session.instance)?
@@ -151,8 +167,12 @@ pub fn triangle(extensions: [Extension], layers: [Layer], path: str) needs { Loa
     defer close_buffer(ctx, move staging)
     let target = rgba_image(ctx, WIDTH, HEIGHT, 17)?
     defer close_image(ctx, move target)
-    draw_triangle(ctx, target, staging)?
+    if bitmap is .Some(sprite) {
+        draw_sprite(ctx, target, staging, sprite)?
+    } else {
+        draw_capture(ctx, target, staging, .None)?
+    }
     invalidate_host(ctx, staging)?
-    save_tga(staging, path)?
+    save_tga(staging, path, WIDTH, HEIGHT)?
     std.sys.Stdio.write_out("Saved ${WIDTH}x${HEIGHT} RGBA8 to $path\n")?
 }

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tools/build-atlases
+tools/check-sprite
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+run() {
+    local log="$tmp/$1.log"
+    shift
+    if ! VK_LAYER_VALIDATE_SYNC=1 timeout 60s tools/lavapipe ./ironcomet "$@" >"$log" 2>&1 ||
+       ! grep -q '^Validation: true, debug utils: true' "$log" ||
+       grep -Eqi 'Vulkan debug:|VUID-|Validation (Error|Warning)|SYNC-HAZARD|ERROR:' "$log"; then
+        cat "$log" >&2; exit 1
+    fi
+    grep -E '^(Output|Saved|frame=)' "$log"
+}
+run scene --scene "$tmp/scene.tga" 0
+run repeat --scene "$tmp/repeat.tga" 0
+cmp "$tmp/scene.tga" "$tmp/repeat.tga"
+run later --scene "$tmp/later.tga" 17
+run pattern --pattern "$tmp/pattern.tga"
+for size in 1920x1080 2560x1440 3840x2160 3440x1440 1280x801; do
+    run "$size" --scene "$tmp/$size.tga" 0 "${size%x*}" "${size#*x}"
+done
+run stress --stress-2d
+python3 tools/verify-renderer.py "$tmp"
+mv "$tmp/scene.tga" artifacts/scene.tga
+mv "$tmp/scene.png" artifacts/scene.png
+mv "$tmp/later.png" artifacts/scene-17.png

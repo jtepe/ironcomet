@@ -1,0 +1,67 @@
+namespace ironcomet.render
+
+test "fit full frame, pillarbox, letterbox, fractional and minimized extents" {
+    assert fit(1280,720) == Fit { x:0,y:0,w:1280,h:720 }
+    assert fit(1920,1080) == Fit { x:0,y:0,w:1920,h:1080 }
+    assert fit(2560,1440) == Fit { x:0,y:0,w:2560,h:1440 }
+    assert fit(3840,2160) == Fit { x:0,y:0,w:3840,h:2160 }
+    assert fit(3440,1440) == Fit { x:440,y:0,w:2560,h:1440 }
+    assert fit(1024,769) == Fit { x:0,y:96,w:1024,h:576 }
+    assert fit(1366,768) == Fit { x:0,y:0,w:1365,h:768 }
+    assert fit(0,720).w == 0 && fit(0,720).h == 0
+}
+
+test "animation respects unequal tick durations, skips zero and wraps independently of interpolation" {
+    let durations: [u32;4] = [4,0,2,3]
+    assert animation(0,durations) == 0
+    assert animation(3,durations) == 0
+    assert animation(4,durations) == 2
+    assert animation(5,durations) == 2
+    assert animation(6,durations) == 3
+    assert animation(9,durations) == 0
+    assert animation(300,[0,0]) == 0
+    assert interpolate(12.0,20.0,0.25) == 14.0
+    assert interpolate(12.0,20.0,2.0) == 20.0
+}
+
+test "painter order survives intervening atlas and additive batches" {
+    let items: Vec<Quad> = []
+    let dest = rect(0.0,0.0,10.0,20.0)
+    text(mut items,"AB",20.0,20.0,2.0,0xffffff)
+    block(mut items,.Ships,dest,0xff0000,0.5)
+    block(mut items,.Sky,dest,0x0000ff,1.0)
+    glow(mut items,.Ships,dest,0xffffff,0.3)
+    block(mut items,.Ships,dest,0x00ff00,0.5)
+    block(mut items,.Hud,dest,0x123456,1.0)
+    let frame = prepare(items)
+    assert frame.instances.len() == 7 && frame.batches.len() == 5
+    assert frame.instances[0].layer == 0.0 && frame.instances[0].tint[2] == 1.0
+    assert frame.instances[1].tint[0] == 1.0 && frame.instances[1].tint[3] == 0.5
+    assert frame.instances[3].tint[1] == 1.0
+    assert frame.batches[0].count == 2
+    assert frame.batches[1].blend == .Add && frame.batches[1].first == 2
+    assert frame.batches[2].blend == .Over && frame.batches[2].first == 3
+    assert frame.batches[3].atlas == .Font && frame.batches[3].count == 2
+    assert frame.batches[4].atlas == .Art && frame.batches[4].first == 6
+}
+
+test "clipping changes source coordinates after flips and discards empty quads" {
+    let items: Vec<Quad> = []
+    items.push(Quad { layer:.Ships,tile:SHIP,dest:rect(-20.0,-10.0,80.0,40.0),flip_x:true,flip_y:true })
+    block(mut items,.Obstacles,rect(1280.0,20.0,5.0,8.0),0xffffff,1.0)
+    block(mut items,.Obstacles,rect(10.0,20.0,0.0,8.0),0xffffff,1.0)
+    let frame = prepare(items)
+    assert frame.instances.len() == 1
+    let q = frame.instances[0]
+    assert q.dest[0] == 0.0 && q.dest[1] == 0.0 && q.dest[2] == 60.0 && q.dest[3] == 30.0
+    assert q.uv[0] == 159.0 && q.uv[1] == 80.0 && q.uv[2] == -30.0 && q.uv[3] == -15.0
+}
+
+test "stress fills exactly one run with 1000 live instances" {
+    for tick in 0..13 {
+        let scene = stress(tick)
+        let frame = prepare(scene.items)
+        assert frame.batches.len() == 1 && frame.batches[0].count == 1000
+        assert frame.instances.len() == 1000
+    }
+}
