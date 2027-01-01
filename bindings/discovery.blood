@@ -131,10 +131,10 @@ priv fn entry(instance: Instance, name: std.ffi.CStr) -> u64 needs { Loader } fa
     fp
 }
 
-priv fn open_instance(validation: bool, debug: bool) -> Instance needs { Discovery, std.Unsafe } fails { LoaderError } {
-    // Two aligned const char* slots. VkCreateInstance borrows them only for
+priv fn open_instance(validation: bool, debug: bool, desktop: bool) -> Instance needs { Discovery, std.Unsafe } fails { LoaderError } {
+    // Four aligned const char* slots. VkCreateInstance borrows them only for
     // the call; string literals have static lifetime. Never retain on failure.
-    let names = Discovery.allocate(16)
+    let names = Discovery.allocate(32)
     if names == 0 { fail LoaderError.AllocationFailed }
     defer Discovery.release(names)
     let slots = std.ffi.MutPtr.from_raw<u64>(names)
@@ -148,6 +148,13 @@ priv fn open_instance(validation: bool, debug: bool) -> Instance needs { Discove
         slots.write_at(1, std.ffi.CStr.as_ptr(c"VK_EXT_debug_utils"))
         info.extension_count = 1
         info.extension_names = names + 8
+    }
+    if desktop {
+        let at = 1+info.extension_count.to_u64()
+        slots.write_at(at,std.ffi.CStr.as_ptr(c"VK_KHR_surface"))
+        slots.write_at(at+1,std.ffi.CStr.as_ptr(c"VK_KHR_wayland_surface"))
+        info.extension_count += 2
+        info.extension_names = names+8
     }
     let raw: u64 = 0
     check("vkCreateInstance", Discovery.create(info, 0, mut raw))?
@@ -172,11 +179,15 @@ priv fn close_session(move session: Session) needs { Discovery, std.Unsafe } {
 }
 
 priv fn open_session(extensions: [Extension], layers: [Layer]) -> Session needs { Discovery, Loader, std.Unsafe, std.sys.Stdio } fails { LoaderError, std.sys.IoError } {
+    session_for(extensions,layers,false)?
+}
+
+priv fn session_for(extensions:[Extension], layers:[Layer], desktop:bool) -> Session needs { Discovery, Loader, std.Unsafe, std.sys.Stdio } fails { LoaderError, std.sys.IoError } {
     let validation = false
     let debug = false
     for layer in layers { if text(layer.name) == "VK_LAYER_KHRONOS_validation" { validation = true } }
     for extension in extensions { if text(extension.name) == "VK_EXT_debug_utils" { debug = true } }
-    let instance = open_instance(validation, debug)?
+    let instance = open_instance(validation, debug, desktop)?
     errdefer Discovery.destroy(instance, 0)
     std.sys.Stdio.write_out("Validation: $validation, debug utils: $debug\n")?
     if debug {
@@ -277,14 +288,14 @@ priv fn is_lavapipe(kind: u32, vendor: u32, name: str) -> bool {
 }
 
 @derive(Copy)
-priv struct HeadlessChoice { physical: u64, family: u32 }
+priv struct Choice { physical: u64, family: u32, present:Option<u32> = .None }
 
 // No surface is involved here. A Wayland selection must check presentation
 // support against the surface before choosing queue families.
-priv fn inspect(instance: Instance) -> HeadlessChoice needs { Discovery, Loader, std.Unsafe, std.sys.Stdio } fails { LoaderError, std.sys.IoError } {
+priv fn inspect(instance: Instance) -> Choice needs { Discovery, Loader, std.Unsafe, std.sys.Stdio } fails { LoaderError, std.sys.IoError } {
     let devices = enumerate(instance)?
     std.sys.Stdio.write_out("Physical devices: ${devices.len()}\n")?
-    let choice: Option<HeadlessChoice> = .None
+    let choice: Option<Choice> = .None
     for device in devices {
         if device == 0 { fail LoaderError.InvalidHandle }
         let p = Properties {}
@@ -311,7 +322,7 @@ priv fn inspect(instance: Instance) -> HeadlessChoice needs { Discovery, Loader,
         let candidate = graphics && visible && target && texture
         std.sys.Stdio.write_out("  Headless candidate: $candidate\n")?
         if candidate && choice is .None {
-            choice = .Some(HeadlessChoice { physical: device, family })
+            choice = .Some(Choice { physical: device, family })
         }
     }
     let .Some(selected) = choice else { fail LoaderError.NoSuitableDevice }

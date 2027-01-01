@@ -7,6 +7,11 @@ Package {
             "vkCreateInstance", "vkDestroyInstance", "vkEnumeratePhysicalDevices",
             "vkGetPhysicalDeviceProperties", "vkGetPhysicalDeviceMemoryProperties",
             "vkGetPhysicalDeviceQueueFamilyProperties", "vkGetPhysicalDeviceImageFormatProperties",
+            "vkEnumerateDeviceExtensionProperties", "vkCreateSemaphore", "vkDestroySemaphore",
+            "vkCreateWaylandSurfaceKHR", "vkDestroySurfaceKHR", "vkGetPhysicalDeviceSurfaceSupportKHR",
+            "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", "vkGetPhysicalDeviceSurfaceFormatsKHR",
+            "vkGetPhysicalDeviceSurfacePresentModesKHR", "vkCreateSwapchainKHR", "vkDestroySwapchainKHR",
+            "vkGetSwapchainImagesKHR", "vkAcquireNextImageKHR", "vkQueuePresentKHR",
             "vkCreateDevice", "vkDestroyDevice", "vkGetDeviceProcAddr",
             "vkCreateBuffer", "vkDestroyBuffer", "vkGetBufferMemoryRequirements", "vkBindBufferMemory",
             "vkCreateImage", "vkDestroyImage", "vkGetImageMemoryRequirements", "vkBindImageMemory",
@@ -27,7 +32,20 @@ Package {
             "vkCreateDescriptorSetLayout", "vkDestroyDescriptorSetLayout",
             "vkCreateDescriptorPool", "vkDestroyDescriptorPool", "vkAllocateDescriptorSets",
             "vkUpdateDescriptorSets", "vkCmdBindDescriptorSets",
+            "wl_display_connect", "wl_display_disconnect", "wl_display_roundtrip", "wl_display_dispatch_pending",
+            "wl_display_prepare_read", "wl_display_cancel_read", "wl_display_read_events", "wl_display_flush",
+            "wl_display_get_fd", "wl_proxy_destroy", "wl_proxy_add_listener", "wl_proxy_marshal_array_flags",
+            "ic_exit_output", "ic_geometry", "ic_mode", "ic_done", "ic_factor",
+            "ic_global", "ic_remove", "ic_ping", "ic_configure",
+            "ic_size", "ic_close", "ic_output", "ic_scale",
+            "ic_transform", "ic_caps", "ic_seat_name", "ic_keymap",
+            "ic_enter", "ic_leave", "ic_key", "ic_mods",
+            "ic_repeat",
+            "snd_pcm_open", "snd_pcm_close", "snd_pcm_set_params", "snd_pcm_writei",
+            "snd_pcm_wait", "snd_pcm_recover", "snd_pcm_drop", "snd_pcm_avail_update",
+            "snd_pcm_hw_params_malloc", "snd_pcm_hw_params_current", "snd_pcm_hw_params_free",
+            "snd_pcm_hw_params_get_rate", "snd_pcm_hw_params_get_channels", "snd_pcm_hw_params_get_format",
             "malloc", "free", "puts", "ironcomet_debug"]
-        linux: Link { libs: ["vulkan"] }
+        linux: Link { libs: ["vulkan", "wayland-client", "asound"] }
     }
 }

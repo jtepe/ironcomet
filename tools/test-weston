@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Optional, private, socket-only integration fixture; run as a Sprite service.
+set -euo pipefail
+root=$HOME/.local/opt/ironcomet-deps/usr
+lib=$root/lib/x86_64-linux-gnu
+export XDG_RUNTIME_DIR=$root/../runtime LD_LIBRARY_PATH=$lib:$lib/weston
+mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+export XKB_CONFIG_ROOT=$root/share/X11/xkb
+export WESTON_MODULE_MAP="headless-backend.so=$lib/libweston-14/headless-backend.so;kiosk-shell.so=$lib/weston/kiosk-shell.so"
+unset DISPLAY WAYLAND_DISPLAY
+exec "$root/bin/weston" --no-config --socket=ic-test --backend=headless-backend.so \
+    --shell=kiosk-shell.so --renderer=pixman --width=800 --height=600 --scale=2 --idle-time=0

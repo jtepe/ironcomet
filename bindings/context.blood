@@ -100,22 +100,33 @@ priv linear struct Context {
     fence: u64
 }
 
-priv fn create_device(choice: HeadlessChoice) -> u64 needs { Discovery, Gpu, std.Unsafe } fails { LoaderError } {
-    // One aligned block for the queue record followed by its float priority.
+priv fn create_device(choice: Choice) -> u64 needs { Discovery, Gpu, std.Unsafe } fails { LoaderError } {
+    // Up to two distinct queue records, extension name pointer and float priority.
     let bytes = std.mem.size_of<QueueInfo>()
-    let base = Discovery.allocate(bytes + 4)
+    let base = Discovery.allocate(bytes*2 + 12)
     if base == 0 { fail LoaderError.AllocationFailed }
     defer Discovery.release(base)
-    std.ffi.MutPtr.from_raw<f32>(base + bytes).write(1.0)
-    let queue = QueueInfo { family: choice.family, priorities: base + bytes }
-    std.ffi.MutPtr.from_raw<QueueInfo>(base).write(queue)
+    let priorities = base+bytes*2+8
+    std.ffi.MutPtr.from_raw<f32>(priorities).write(1.0)
+    let queues = std.ffi.MutPtr.from_raw<QueueInfo>(base)
+    queues.write(QueueInfo { family:choice.family,priorities })
+    let info = DeviceInfo { queues:base }
+    if choice.present is .Some(family) {
+        if family!=choice.family {
+            queues.write_at(1,QueueInfo { family,priorities })
+            info.count = 2
+        }
+        info.extension_count = 1
+        info.extensions = base+bytes*2
+        std.ffi.MutPtr.from_raw<u64>(info.extensions).write(std.ffi.CStr.as_ptr(c"VK_KHR_swapchain"))
+    }
     let device: u64 = 0
-    check("vkCreateDevice", Gpu.create(choice.physical, DeviceInfo { queues: base }, 0, mut device))?
+    check("vkCreateDevice", Gpu.create(choice.physical, info, 0, mut device))?
     if device == 0 { fail LoaderError.InvalidHandle }
     device
 }
 
-priv fn open_context(choice: HeadlessChoice, inject_failure: bool) -> Context needs { Discovery, Gpu, std.Unsafe } fails { LoaderError } {
+priv fn open_context(choice: Choice, inject_failure: bool) -> Context needs { Discovery, Gpu, std.Unsafe } fails { LoaderError } {
     let device = create_device(choice)?
     errdefer Gpu.destroy(device, 0)
     let api = dispatch(device)?
@@ -153,14 +164,28 @@ priv fn begin_commands(ctx: Context) needs { Gpu, std.Unsafe } fails { LoaderErr
 }
 
 priv fn submit_and_wait(ctx: Context) needs { Gpu, Discovery, std.Unsafe } fails { LoaderError } {
+    synchronized_submit(ctx,0,0)?
+}
+
+priv fn synchronized_submit(ctx:Context, acquire:u64, ready:u64) needs { Gpu, Discovery, std.Unsafe } fails { LoaderError } {
     check("vkEndCommandBuffer", Gpu.end_command_buffer(ctx.api.end_command_buffer, ctx.command))?
-    let commands = Discovery.allocate(8)
+    let commands = Discovery.allocate(32)
     if commands == 0 { fail LoaderError.AllocationFailed }
     defer Discovery.release(commands)
     std.ffi.MutPtr.from_raw<u64>(commands).write(ctx.command)
     let fences = [ctx.fence]
     check("vkResetFences", Gpu.reset_fences(ctx.api.reset_fences, ctx.device, 1, fences))?
     let info = SubmitInfo { commands }
+    if acquire!=0 {
+        info.wait_count = 1
+        info.signal_count = 1
+        info.waits = commands+8
+        info.signals = commands+16
+        info.stages = commands+24
+        std.ffi.MutPtr.from_raw<u64>(info.waits).write(acquire)
+        std.ffi.MutPtr.from_raw<u64>(info.signals).write(ready)
+        std.ffi.MutPtr.from_raw<u32>(info.stages).write(65536) // ALL_COMMANDS
+    }
     check("vkQueueSubmit", Gpu.queue_submit(ctx.api.queue_submit, ctx.queue, 1, info, ctx.fence))?
     let result = Gpu.wait_for_fences(ctx.api.wait_for_fences, ctx.device, 1, fences, 1, 10000000000)
     if result != 0 {

@@ -1,0 +1,226 @@
+namespace ironcomet.vk
+
+@repr(C) @derive(Copy)
+priv struct WaylandInfo { kind:u32 = 1000006000, next:u64 = 0, flags:u32 = 0, display:u64, surface:u64 }
+@repr(C) @derive(Copy)
+priv struct SurfaceFormat { format:u32 = 0, space:u32 = 0 }
+@repr(C) @derive(Copy)
+priv struct Caps {
+    minimum:u32 = 0, maximum:u32 = 0, width:u32 = 0, height:u32 = 0,
+    min_w:u32 = 0, min_h:u32 = 0, max_w:u32 = 0, max_h:u32 = 0, layers:u32 = 0,
+    transforms:u32 = 0, current:u32 = 0, alpha:u32 = 0, usage:u32 = 0
+}
+@repr(C)
+priv struct ChainInfo {
+    kind:u32 = 1000001000, next:u64 = 0, flags:u32 = 0, surface:u64,
+    minimum:u32, format:u32, space:u32 = 0, width:u32, height:u32, layers:u32 = 1,
+    usage:u32 = 2, sharing:u32 = 0, count:u32 = 0, families:u64 = 0,
+    transform:u32, alpha:u32, mode:u32 = 2, clipped:u32 = 1, old:u64 = 0
+}
+@repr(C) @derive(Copy)
+priv struct SemaphoreInfo { kind:u32 = 9, next:u64 = 0, flags:u32 = 0 }
+@repr(C) @derive(Copy)
+priv struct PresentInfo {
+    kind:u32 = 1000001001, next:u64 = 0, wait_count:u32 = 1, waits:u64,
+    count:u32 = 1, chains:u64, indices:u64, results:u64 = 0
+}
+
+// Loader trampolines for KHR_surface, KHR_wayland_surface and KHR_swapchain.
+pub extern service Wsi {
+    fn create(instance:Instance, info:WaylandInfo, allocator:u64, mut surface:u64) -> i32 = "vkCreateWaylandSurfaceKHR"
+    fn destroy(instance:Instance, surface:u64, allocator:u64) = "vkDestroySurfaceKHR"
+    fn support(physical:u64, family:u32, surface:u64, mut ok:u32) -> i32 = "vkGetPhysicalDeviceSurfaceSupportKHR"
+    fn capabilities(physical:u64, surface:u64, mut caps:Caps) -> i32 = "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"
+    fn formats(physical:u64, surface:u64, mut count:u32, @ptr mut out:[SurfaceFormat]) -> i32 = "vkGetPhysicalDeviceSurfaceFormatsKHR"
+    fn modes(physical:u64, surface:u64, mut count:u32, @ptr mut out:[u32]) -> i32 = "vkGetPhysicalDeviceSurfacePresentModesKHR"
+    fn extensions(physical:u64, layer:u64, mut count:u32, @ptr mut out:[Extension]) -> i32 = "vkEnumerateDeviceExtensionProperties"
+    fn swap(device:u64, info:ChainInfo, allocator:u64, mut chain:u64) -> i32 = "vkCreateSwapchainKHR"
+    fn drop_swap(device:u64, chain:u64, allocator:u64) = "vkDestroySwapchainKHR"
+    fn images(device:u64, chain:u64, mut count:u32, @ptr mut out:[u64]) -> i32 = "vkGetSwapchainImagesKHR"
+    fn semaphore(device:u64, info:SemaphoreInfo, allocator:u64, mut handle:u64) -> i32 = "vkCreateSemaphore"
+    fn drop_semaphore(device:u64, handle:u64, allocator:u64) = "vkDestroySemaphore"
+    fn acquire(device:u64, chain:u64, timeout:u64, signal:u64, fence:u64, mut index:u32) -> i32 = "vkAcquireNextImageKHR"
+    fn present(queue:u64, info:PresentInfo) -> i32 = "vkQueuePresentKHR"
+}
+
+priv fn capabilities(device:u64, surface:u64) -> Caps needs { Wsi } fails { LoaderError } {
+    let c = Caps {}
+    check("surface capabilities",Wsi.capabilities(device,surface,mut c))?
+    c
+}
+
+// Keep the game's UNORM byte values (not a second sRGB encode). Require
+// transfer-destination swap images and a supported nearest blit in both formats.
+priv fn output_format(device:u64, surface:u64) -> u32 needs { Wsi, Graphics } fails { LoaderError } {
+    let c = capabilities(device,surface)?
+    if (c.usage&2)==0 || c.alpha==0 { return 0 }
+    let features = FormatFeatures {}
+    Graphics.format_properties(device,37,mut features)
+    if (features.optimal&1024)==0 { return 0 }
+    let count:u32 = 32
+    let modes:Vec<u32> = Vec.filled(count.to_u64(),0)
+    check("surface modes",Wsi.modes(device,surface,mut count,mut modes))?
+    modes.truncate(count.to_u64())
+    if !modes.contains(2) { return 0 }
+    count = 512
+    let formats = Vec.filled(count.to_u64(),SurfaceFormat {})
+    check("surface formats",Wsi.formats(device,surface,mut count,mut formats))?
+    for i in 0..count.to_u64() {
+        let f = formats[i]
+        if f.space!=0 || (f.format!=44 && f.format!=37 && f.format!=0) { continue }
+        let format:u32 = if f.format==0 { 44 } else { f.format }
+        Graphics.format_properties(device,format,mut features)
+        if (features.optimal&2048)!=0 { return format }
+    }
+    0
+}
+
+priv fn queues_for(families:[QueueFamily], support:[u32], physical:u64) -> Option<Choice> {
+    let draw = std.u32.MAX
+    let present = std.u32.MAX
+    for i in 0..families.len() {
+        if families[i].count==0 { continue }
+        let graphics = (families[i].flags&1)!=0
+        if graphics { draw = i.to_u32() }
+        if support[i]!=0 {
+            present = i.to_u32()
+            if graphics { break }
+        }
+    }
+    if draw==std.u32.MAX || present==std.u32.MAX { return .None }
+    .Some(Choice { physical,family:draw,present:.Some(present) })
+}
+
+priv fn select_gpu(instance:Instance, surface:u64) -> Choice needs { Wsi, Loader, Discovery, Graphics, std.Unsafe, std.sys.Stdio } fails { LoaderError, std.sys.IoError } {
+    let best:Option<Choice> = .None
+    let rank:u32 = 0
+    for device in enumerate(instance)? {
+        let count:u32 = 1024
+        let list = Vec.filled(count.to_u64(),Extension {})
+        check("device extensions",Wsi.extensions(device,0,mut count,mut list))?
+        let swap = false
+        for i in 0..count.to_u64() { if text(list[i].name)=="VK_KHR_swapchain" { swap = true } }
+        if !swap { continue }
+        let families = queue_families(instance,device)?
+        let support:Vec<u32> = Vec.filled(families.len(),0)
+        for i in 0..families.len() {
+            check("surface support",Wsi.support(device,i.to_u32(),surface,mut support[i]))?
+        }
+        let .Some(candidate) = queues_for(families,support,device) else { continue }
+        if output_format(device,surface)?==0 || !describe_memory(device)? || !rgba8(device,17,"target")? || !rgba8(device,6,"atlas")? { continue }
+        let p = Properties {}
+        Discovery.properties(device,mut p)
+        let score:u32 = match p.kind { 2 => 4, 1 => 3, 4 => 1, _ => 2, }
+        if score>rank { rank = score; best = .Some(candidate) }
+    }
+    let .Some(selected) = best else { fail .NoSuitableDevice }
+    let p = Properties {}
+    Discovery.properties(selected.physical,mut p)
+    let name = text(p.name)
+    std.sys.Stdio.write_out("Wayland GPU: $name API=${version_text(p.api)} driver=${p.driver} Lavapipe=${is_lavapipe(p.kind,p.vendor,name)} graphics=${selected.family} present=${selected.present ?? selected.family}\n")?
+    selected
+}
+
+priv fn extent(c:Caps, width:u32, height:u32) -> (u32,u32) {
+    if width==0 || height==0 || c.max_w==0 || c.max_h==0 { return (0,0) }
+    if c.width!=std.u32.MAX { return (c.width,c.height) }
+    (std.num.clamp(width,c.min_w,c.max_w),std.num.clamp(height,c.min_h,c.max_h))
+}
+
+priv linear struct Chain {
+    handle:u64, width:u32, height:u32, queue:u64, available:u64,
+    images:Vec<u64>, ready:Vec<u64>
+}
+
+priv fn retire(ctx:Context, move chain:Chain) needs { Wsi, Gpu, std.Unsafe } {
+    let Chain { handle,ready,available,.. } = move chain
+    let _ = Gpu.device_wait_idle(ctx.api.device_wait_idle,ctx.device)
+    for s in ready { Wsi.drop_semaphore(ctx.device,s,0) }
+    Wsi.drop_semaphore(ctx.device,available,0)
+    Wsi.drop_swap(ctx.device,handle,0)
+}
+
+priv fn semaphore(ctx:Context) -> u64 needs { Wsi } fails { LoaderError } {
+    let s:u64 = 0
+    check("vkCreateSemaphore",Wsi.semaphore(ctx.device,SemaphoreInfo {},0,mut s))?
+    s
+}
+
+priv fn create_chain(ctx:Context, choice:Choice, surface:u64, c:Caps, width:u32, height:u32, mut arena:Scratch) -> Chain needs { Gpu, Wsi, Graphics, std.Unsafe } fails { LoaderError } {
+    let format = output_format(choice.physical,surface)?
+    if format==0 { fail .UnsupportedBlit }
+    let present = choice.present ?? choice.family
+    let queue:u64 = 0
+    Gpu.get_device_queue(ctx.api.get_device_queue,ctx.device,present,0,mut queue)
+    if queue==0 { fail .InvalidHandle }
+    let minimum = if c.maximum==0 || c.minimum<c.maximum { c.minimum+1 } else { c.minimum }
+    let alpha = c.alpha & ((std.u32.MAX ^ c.alpha)+1)
+    let info = ChainInfo { surface,format,width,height,minimum,alpha,transform:c.current }
+    if present!=choice.family {
+        info.sharing = 1 // concurrent; no ownership transfers
+        info.count = 2
+        info.families = pin(mut arena,[choice.family,present])?
+    }
+    let handle:u64 = 0
+    check("vkCreateSwapchainKHR",Wsi.swap(ctx.device,info,0,mut handle))?
+    errdefer Wsi.drop_swap(ctx.device,handle,0)
+    let count:u32 = 64
+    let images:Vec<u64> = Vec.filled(count.to_u64(),0)
+    check("swapchain images",Wsi.images(ctx.device,handle,mut count,mut images))?
+    if count==0 { fail .InvalidCount(count) }
+    images.truncate(count.to_u64())
+    let available = semaphore(ctx)?
+    errdefer Wsi.drop_semaphore(ctx.device,available,0)
+    let ready:Vec<u64> = []
+    errdefer { for s in ready { Wsi.drop_semaphore(ctx.device,s,0) } }
+    for _ in 0..images.len() { ready.push(semaphore(ctx)?) }
+    Chain { handle,width,height,queue,available,images,ready }
+}
+
+priv const OUTDATED:i32 = -1000001004
+priv const SUBOPTIMAL:i32 = 1000001003
+@derive(Copy,Eq)
+priv enum Outcome { Retry, Resize, Shown }
+
+priv fn show_frame(ctx:Context, renderer:Renderer, chain:Chain, scene:ironcomet.render.Scene, mut arena:Scratch) -> Outcome needs { Wsi, Storage, Discovery, Gpu, Graphics, std.Unsafe } fails { LoaderError } {
+    let index:u32 = 0
+    let status = Wsi.acquire(ctx.device,chain.handle,8000000,chain.available,0,mut index)
+    if status==1 || status==2 { return .Retry }
+    if status==OUTDATED { return .Resize }
+    if status!=SUBOPTIMAL { check("vkAcquireNextImageKHR",status)? }
+    arena.used = 0
+    let _ = record_scene(ctx,renderer,scene,mut arena)?
+    scale_target(ctx.command,renderer.target.handle,chain.images[index.to_u64()],chain.width,chain.height,true,mut arena)?
+    // Fence completion recycles available + command storage, NOT present's wait.
+    // Reacquiring this particular image permits reuse of its ready semaphore.
+    let ready = chain.ready[index.to_u64()]
+    synchronized_submit(ctx,chain.available,ready)?
+    let info = PresentInfo { waits:pin(mut arena,ready)?,chains:pin(mut arena,chain.handle)?,indices:pin(mut arena,index)? }
+    let result = Wsi.present(chain.queue,info)
+    if result==OUTDATED || result==SUBOPTIMAL { return .Resize }
+    check("vkQueuePresentKHR",result)?
+    if status==SUBOPTIMAL { .Resize } else { .Shown }
+}
+
+test "Wayland WSI layouts, variable, fixed and suspended extents" {
+    assert std.mem.size_of<WaylandInfo>()==40
+    assert std.mem.size_of<Caps>()==52
+    assert std.mem.size_of<ChainInfo>()==104
+    assert std.mem.size_of<PresentInfo>()==64
+    assert std.mem.size_of<SemaphoreInfo>()==24
+    let c = Caps { width:std.u32.MAX,height:std.u32.MAX,min_w:2,min_h:2,max_w:4096,max_h:4096 }
+    assert extent(c,5120,1)==(4096,2)
+    assert extent(c,0,720)==(0,0)
+    c.width = 1920
+    c.height = 1080
+    assert extent(c,1280,720)==(1920,1080)
+}
+
+test "presentation selection prefers unified queues, permits split families" {
+    let families = [QueueFamily { count:1,flags:1 },QueueFamily { count:1 },QueueFamily { count:1,flags:1 }]
+    assert queues_for(families,[0,0,0],1).is_none()
+    let .Some(both) = queues_for(families,[0,1,1],1) else { assert false; return }
+    assert both.family==2 && both.present==.Some(2)
+    let .Some(split) = queues_for(families,[0,1,0],1) else { assert false; return }
+    assert split.present==.Some(1) && split.family!=1
+}

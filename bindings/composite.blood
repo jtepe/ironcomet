@@ -29,6 +29,10 @@ priv fn check_output(physical: u64, width: u32, height: u32) needs { Graphics, D
 // The game camera never sees the output extent. Clear bars to opaque black,
 // order the overlapping writes, then use VK_FILTER_NEAREST for the entire fit.
 priv fn composite(cmd: u64, source: u64, image: u64, width: u32, height: u32, mut arena: Scratch) needs { Graphics, std.Unsafe } fails { LoaderError } {
+    scale_target(cmd,source,image,width,height,false,mut arena)?
+}
+
+priv fn scale_target(cmd:u64, source:u64, image:u64, width:u32, height:u32, present:bool, mut arena:Scratch) needs { Graphics, std.Unsafe } fails { LoaderError } {
     let fit = ironcomet.render.fit(width,height)
     let blit = Blit {
         start: [fit.x.to_i32(),fit.y.to_i32(),0],
@@ -36,12 +40,12 @@ priv fn composite(cmd: u64, source: u64, image: u64, width: u32, height: u32, mu
     }
     let discard = pin(mut arena,ImageBarrier { image,src_access:0,dst_access:4096,old_layout:0,new_layout:7 })?
     let cleared = pin(mut arena,ImageBarrier { image,src_access:4096,dst_access:4096,old_layout:7,new_layout:7 })?
-    let ready = pin(mut arena,ImageBarrier { image,src_access:4096,dst_access:2048,old_layout:7,new_layout:6 })?
+    let ready = pin(mut arena,ImageBarrier { image,src_access:4096,dst_access:if present { 0 } else { 2048 },old_layout:7,new_layout:if present { 1000001002 } else { 6 } })?
     Graphics.cmd_pipeline_barrier(cmd,1,4096,0,0,0,0,0,1,discard)
     Graphics.cmd_clear(cmd,image,7,ClearColor { red:0.0,green:0.0,blue:0.0 },1,ColorRange {})
     Graphics.cmd_pipeline_barrier(cmd,4096,4096,0,0,0,0,0,1,cleared)
     Graphics.cmd_blit(cmd,source,6,image,7,1,blit,0)
-    Graphics.cmd_pipeline_barrier(cmd,4096,4096,0,0,0,0,0,1,ready)
+    Graphics.cmd_pipeline_barrier(cmd,4096,if present { 8192 } else { 4096 },0,0,0,0,0,1,ready)
 }
 
 test "Vulkan scaling ABI" {

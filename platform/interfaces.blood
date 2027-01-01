@@ -1,0 +1,119 @@
+namespace ironcomet.wl
+
+// Wayland 1.24.0 wayland.xml and wayland-protocols 1.47 stable/xdg-shell.
+// Opcode order through the bound versions. Unused object types are untyped
+// slots. Bind wl_output v3 for compositors without preferred_buffer_scale.
+@derive(Copy)
+priv struct Protocol {
+    wl_output:u64, wl_registry:u64, wl_compositor:u64, wl_surface:u64, wl_seat:u64, wl_keyboard:u64, xdg_wm_base:u64, xdg_surface:u64, xdg_toplevel:u64
+}
+
+priv fn metadata(mut s:Store) -> Protocol needs { std.Unsafe } {
+    let zero = put<[u64;8]>(mut s,[0;8])
+    let wl_output = put<[u64;5]>(mut s,[0;5])
+    define(wl_output,c"wl_output",3,[
+        msg(c"release",c"3",zero)
+    ],[
+        msg(c"geometry",c"iiiiissi",zero),
+        msg(c"mode",c"uiii",zero),
+        msg(c"done",c"2",zero),
+        msg(c"scale",c"2i",zero)
+    ],mut s)
+    let wl_registry = put<[u64;5]>(mut s,[0;5])
+    let wl_compositor = put<[u64;5]>(mut s,[0;5])
+    let wl_surface = put<[u64;5]>(mut s,[0;5])
+    let wl_seat = put<[u64;5]>(mut s,[0;5])
+    let wl_keyboard = put<[u64;5]>(mut s,[0;5])
+    let xdg_wm_base = put<[u64;5]>(mut s,[0;5])
+    let xdg_surface = put<[u64;5]>(mut s,[0;5])
+    let xdg_toplevel = put<[u64;5]>(mut s,[0;5])
+    define(wl_registry,c"wl_registry",1,[
+        msg(c"bind",c"usun",zero)
+    ],[
+        msg(c"global",c"usu",zero),
+        msg(c"global_remove",c"u",zero)
+    ],mut s)
+    define(wl_compositor,c"wl_compositor",6,[
+        msg(c"create_surface",c"n",put(mut s,[wl_surface])),
+        msg(c"create_region",c"n",zero)
+    ],[],mut s)
+    define(wl_surface,c"wl_surface",6,[
+        msg(c"destroy",c"",zero),
+        msg(c"attach",c"?oii",zero),
+        msg(c"damage",c"iiii",zero),
+        msg(c"frame",c"n",zero),
+        msg(c"set_opaque_region",c"?o",zero),
+        msg(c"set_input_region",c"?o",zero),
+        msg(c"commit",c"",zero),
+        msg(c"set_buffer_transform",c"2i",zero),
+        msg(c"set_buffer_scale",c"3i",zero),
+        msg(c"damage_buffer",c"4iiii",zero),
+        msg(c"offset",c"5ii",zero)
+    ],[
+        msg(c"enter",c"o",put(mut s,[wl_output])),
+        msg(c"leave",c"o",put(mut s,[wl_output])),
+        msg(c"preferred_buffer_scale",c"6i",zero),
+        msg(c"preferred_buffer_transform",c"6u",zero)
+    ],mut s)
+    define(wl_seat,c"wl_seat",5,[
+        msg(c"get_pointer",c"n",zero),
+        msg(c"get_keyboard",c"n",put(mut s,[wl_keyboard])),
+        msg(c"get_touch",c"n",zero),
+        msg(c"release",c"5",zero)
+    ],[
+        msg(c"capabilities",c"u",zero),
+        msg(c"name",c"2s",zero)
+    ],mut s)
+    define(wl_keyboard,c"wl_keyboard",5,[
+        msg(c"release",c"3",zero)
+    ],[
+        msg(c"keymap",c"uhu",zero),
+        msg(c"enter",c"uoa",put<[u64;3]>(mut s,[0,wl_surface,0])),
+        msg(c"leave",c"uo",put<[u64;2]>(mut s,[0,wl_surface])),
+        msg(c"key",c"uuuu",zero),
+        msg(c"modifiers",c"uuuuu",zero),
+        msg(c"repeat_info",c"4ii",zero)
+    ],mut s)
+    define(xdg_wm_base,c"xdg_wm_base",1,[
+        msg(c"destroy",c"",zero),
+        msg(c"create_positioner",c"n",zero),
+        msg(c"get_xdg_surface",c"no",put(mut s,[xdg_surface,wl_surface])),
+        msg(c"pong",c"u",zero)
+    ],[
+        msg(c"ping",c"u",zero)
+    ],mut s)
+    define(xdg_surface,c"xdg_surface",1,[
+        msg(c"destroy",c"",zero),
+        msg(c"get_toplevel",c"n",put(mut s,[xdg_toplevel])),
+        msg(c"get_popup",c"n?oo",put<[u64;3]>(mut s,[0,xdg_surface,0])),
+        msg(c"set_window_geometry",c"iiii",zero),
+        msg(c"ack_configure",c"u",zero)
+    ],[
+        msg(c"configure",c"u",zero)
+    ],mut s)
+    define(xdg_toplevel,c"xdg_toplevel",1,[
+        msg(c"destroy",c"",zero),
+        msg(c"set_parent",c"?o",put(mut s,[xdg_toplevel])),
+        msg(c"set_title",c"s",zero),
+        msg(c"set_app_id",c"s",zero),
+        msg(c"show_window_menu",c"ouii",put(mut s,[wl_seat,0,0,0])),
+        msg(c"move",c"ou",put(mut s,[wl_seat,0])),
+        msg(c"resize",c"ouu",put(mut s,[wl_seat,0,0])),
+        msg(c"set_max_size",c"ii",zero),
+        msg(c"set_min_size",c"ii",zero),
+        msg(c"set_maximized",c"",zero),
+        msg(c"unset_maximized",c"",zero),
+        msg(c"set_fullscreen",c"?o",put(mut s,[wl_output])),
+        msg(c"unset_fullscreen",c"",zero),
+        msg(c"set_minimized",c"",zero)
+    ],[
+        msg(c"configure",c"iia",zero),
+        msg(c"close",c"",zero)
+    ],mut s)
+    Protocol { wl_output, wl_registry, wl_compositor, wl_surface, wl_seat, wl_keyboard, xdg_wm_base, xdg_surface, xdg_toplevel }
+}
+
+test "Wayland protocol metadata LP64" {
+    assert std.mem.size_of<Interface>()==40
+    assert std.mem.size_of<Message>()==24
+}

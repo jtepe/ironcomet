@@ -1,0 +1,186 @@
+namespace ironcomet.wl
+
+@repr(C) @derive(Copy)
+priv struct Output { id:u32 = 0, factor:u32 = 1, proxy:u64 = 0, inside:u32 = 0 }
+
+// C-owned callback address points into Store. No retained borrowed values.
+// Latch short presses until a simulation step; leave wins even if focus
+// returns in the same dispatch batch.
+@repr(C) @derive(Copy)
+priv struct Events {
+    compositor:u32 = 0, shell:u32 = 0, seat:u32 = 0, keyboard:u32 = 0,
+    width:u32 = 0, height:u32 = 0, pending_w:u32 = 1280, pending_h:u32 = 720,
+    serial:u32 = 0, ack:u32 = 0, scale:u32 = 1, quit:u32 = 0,
+    focus:u32 = 0, pause:u32 = 0, held:u32 = 0, pressed:u32 = 0,
+    version:u32 = 0, outputs:[Output;16] = [Output {};16]
+}
+
+priv fn lost(mut e:Events) {
+    if e.focus!=0 { e.pause = 1 }
+    e.focus = 0
+    e.held = 0
+    e.pressed = 0
+}
+
+priv fn button(mut e:Events, code:u32, state:u32) {
+    if e.focus==0 { return }
+    let bit:u32 = match code {
+        105 => 1, 106 => 2, 103 => 4, 108 => 8,
+        44 => 16, 45 => 32, 28 => 64, 1 => 128, 49 => 256, 87 => 512,
+        _ => 0,
+    }
+    if state==1 && (e.held & bit)==0 {
+        e.held |= bit
+        e.pressed |= bit
+    } else if state==0 {
+        e.held &= std.u32.MAX ^ bit
+    }
+}
+
+priv fn keys(mask:u32) -> ironcomet.game.Keys {
+    ironcomet.game.Keys {
+        pilot:ironcomet.game.Input {
+            left:(mask&1)!=0, right:(mask&2)!=0, up:(mask&4)!=0,
+            down:(mask&8)!=0, fire:(mask&16)!=0, activate:(mask&32)!=0
+        },
+        enter:(mask&64)!=0, escape:(mask&128)!=0, new_game:(mask&256)!=0
+    }
+}
+
+@c_fn("ic_global")
+priv fn on_global(mut e:Events, _proxy:u64, id:u32, name:std.ffi.CStr, version:u32) {
+    let label = name.to_str() ?? ""
+    if label=="wl_compositor" && version>=4 {
+        e.compositor = id
+        e.version = std.num.min(version,6)
+    }
+    if label=="wl_output" && version>=3 {
+        for o in mut e.outputs {
+            if o.id==0 && o.proxy==0 { o.id = id; break }
+        }
+    }
+    if label=="xdg_wm_base" { e.shell = id }
+    if label=="wl_seat" && version>=5 && e.seat==0 { e.seat = id }
+}
+
+@c_fn("ic_remove")
+priv fn on_remove(mut e:Events, _proxy:u64, id:u32) {
+    for o in mut e.outputs { if id==o.id { o.id = 0 } }
+    if id==e.seat {
+        e.seat = 0
+        e.keyboard = 0
+        lost(mut e)
+    }
+}
+
+@c_fn("ic_ping")
+priv fn on_ping(mut _e:Events, proxy:u64, serial:u32) {
+    provide { Client } {
+        let _ = Client.marshal(proxy,3,0,1,0,[serial.to_u64()])
+    }
+}
+
+@c_fn("ic_configure")
+priv fn on_configure(mut e:Events, _proxy:u64, serial:u32) {
+    e.serial = serial
+    e.ack = 1
+    e.width = e.pending_w
+    e.height = e.pending_h
+}
+
+@c_fn("ic_size")
+priv fn on_size(mut e:Events, _proxy:u64, width:i32, height:i32, _states:u64) {
+    // Zero means the client chooses, not a zero-sized framebuffer.
+    e.pending_w = if width>0 { width.to_u32() } else { 1280 }
+    e.pending_h = if height>0 { height.to_u32() } else { 720 }
+}
+
+@c_fn("ic_close")
+priv fn on_close(mut e:Events, _proxy:u64) {
+    e.quit = 1
+}
+
+@c_fn("ic_output")
+priv fn on_output(mut e:Events, _proxy:u64, output:u64) {
+    for o in mut e.outputs { if o.proxy==output { o.inside = 1 } }
+}
+
+@c_fn("ic_exit_output")
+priv fn exit_output(mut e:Events, _proxy:u64, output:u64) {
+    for o in mut e.outputs { if o.proxy==output { o.inside = 0 } }
+}
+
+@c_fn("ic_geometry")
+priv fn geometry(mut _e:Events, _p:u64, _x:i32, _y:i32, _w:i32, _h:i32, _sub:i32, _make:u64, _model:u64, _transform:i32) {}
+
+@c_fn("ic_mode")
+priv fn output_mode(mut _e:Events, _p:u64, _flags:u32, _w:i32, _h:i32, _hz:i32) {}
+
+@c_fn("ic_done")
+priv fn output_done(mut _e:Events, _p:u64) {}
+
+@c_fn("ic_factor")
+priv fn factor(mut e:Events, p:u64, scale:i32) {
+    for o in mut e.outputs { if o.proxy==p && scale>0 { o.factor = scale.to_u32() } }
+}
+
+@c_fn("ic_scale")
+priv fn on_scale(mut e:Events, _proxy:u64, factor:i32) {
+    if factor>0 { e.scale = factor.to_u32() }
+}
+
+@c_fn("ic_transform")
+priv fn on_transform(mut _e:Events, _proxy:u64, _transform:u32) {}
+
+@c_fn("ic_caps")
+priv fn on_caps(mut e:Events, _proxy:u64, mask:u32) {
+    e.keyboard = mask & 2
+    if e.keyboard==0 { lost(mut e) }
+}
+
+@c_fn("ic_seat_name")
+priv fn on_seat_name(mut _e:Events, _proxy:u64, _name:std.ffi.CStr) {}
+
+@c_fn("ic_keymap")
+priv fn on_keymap(mut _e:Events, _proxy:u64, _format:u32, fd:i32, _size:u32) {
+    // Physical controls never mmap or interpret a layout.
+    provide { std.os.Libc } { std.os.close_quiet(move std.os.from_raw(fd)) }
+}
+
+@c_fn("ic_enter")
+priv fn on_enter(mut e:Events, _proxy:u64, _serial:u32, _surface:u64, _keys:u64) {
+    e.focus = 1
+}
+
+@c_fn("ic_leave")
+priv fn on_leave(mut e:Events, _proxy:u64, _serial:u32, _surface:u64) {
+    lost(mut e)
+}
+
+@c_fn("ic_key")
+priv fn on_key(mut e:Events, _proxy:u64, _serial:u32, _time:u32, code:u32, state:u32) {
+    button(mut e,code,state)
+}
+
+@c_fn("ic_mods")
+priv fn on_mods(mut _e:Events, _proxy:u64, _serial:u32, _depressed:u32, _latched:u32, _locked:u32, _group:u32) {}
+
+@c_fn("ic_repeat")
+priv fn on_repeat(mut _e:Events, _proxy:u64, _rate:i32, _delay:i32) {}
+
+test "physical keyboard, tap latch, repeat suppression and focus loss" {
+    let e = Events { focus:1 }
+    let codes:[u32;8] = [105,108,44,45,28,87,1,49]
+    for code in codes { button(mut e,code,1) }
+    button(mut e,45,0)
+    let k = keys(e.held | e.pressed)
+    assert k.enter && k.escape && k.new_game && k.pilot.left && k.pilot.down
+    assert k.pilot.fire && k.pilot.activate && !keys(e.held).pilot.activate
+    assert (e.pressed&512)!=0
+    e.pressed = 0
+    button(mut e,87,1)
+    assert e.pressed==0
+    lost(mut e)
+    button(mut e,44,1)
+    assert e.held==0 && e.pressed==0 && e.pause==1
+}

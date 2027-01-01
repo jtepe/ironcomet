@@ -40,6 +40,8 @@ pub enum LoaderError {
     AllocationFailed
     NoPhysicalDevices
     NoSuitableDevice
+    AudioUnavailable
+    Wayland(ironcomet.wl.Error)
     InvalidHandle
     NoMemoryType
     InjectedAfterFence

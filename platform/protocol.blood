@@ -1,0 +1,76 @@
+namespace ironcomet.wl
+
+// LP64: each wl_argument is one 8-byte union. Low word holds int/uint.
+// Only libwayland dispatches listeners, on the thread pumping our default queue.
+pub extern service Client {
+    fn connect(name:u64) -> u64 = "wl_display_connect"
+    fn disconnect(display:u64) = "wl_display_disconnect"
+    fn roundtrip(display:u64) -> i32 = "wl_display_roundtrip"
+    fn pending(display:u64) -> i32 = "wl_display_dispatch_pending"
+    fn prepare(display:u64) -> i32 = "wl_display_prepare_read"
+    fn cancel(display:u64) = "wl_display_cancel_read"
+    fn read(display:u64) -> i32 = "wl_display_read_events"
+    fn flush(display:u64) -> i32 fails { std.os.Errno } = "wl_display_flush"
+    fn fd(display:u64) -> i32 = "wl_display_get_fd"
+    fn destroy(proxy:u64) = "wl_proxy_destroy"
+    fn listen(proxy:u64, listeners:u64, data:u64) -> i32 = "wl_proxy_add_listener"
+    fn marshal(proxy:u64, opcode:u32, interface:u64, version:u32, flags:u32, @ptr args:[u64]) -> u64 = "wl_proxy_marshal_array_flags"
+    @c_symbol("ic_global") fn global_fn() -> std.ffi.CFn<fn(mut Events, u64, u32, std.ffi.CStr, u32) -> ()>
+    @c_symbol("ic_remove") fn remove_fn() -> std.ffi.CFn<fn(mut Events, u64, u32) -> ()>
+    @c_symbol("ic_ping") fn ping_fn() -> std.ffi.CFn<fn(mut Events, u64, u32) -> ()>
+    @c_symbol("ic_configure") fn configure_fn() -> std.ffi.CFn<fn(mut Events, u64, u32) -> ()>
+    @c_symbol("ic_size") fn size_fn() -> std.ffi.CFn<fn(mut Events, u64, i32, i32, u64) -> ()>
+    @c_symbol("ic_close") fn close_fn() -> std.ffi.CFn<fn(mut Events, u64) -> ()>
+    @c_symbol("ic_exit_output") fn exit_fn() -> std.ffi.CFn<fn(mut Events,u64,u64) -> ()>
+    @c_symbol("ic_geometry") fn geometry_fn() -> std.ffi.CFn<fn(mut Events,u64,i32,i32,i32,i32,i32,u64,u64,i32) -> ()>
+    @c_symbol("ic_mode") fn mode_fn() -> std.ffi.CFn<fn(mut Events,u64,u32,i32,i32,i32) -> ()>
+    @c_symbol("ic_done") fn done_fn() -> std.ffi.CFn<fn(mut Events,u64) -> ()>
+    @c_symbol("ic_factor") fn factor_fn() -> std.ffi.CFn<fn(mut Events,u64,i32) -> ()>
+    @c_symbol("ic_output") fn output_fn() -> std.ffi.CFn<fn(mut Events, u64, u64) -> ()>
+    @c_symbol("ic_scale") fn scale_fn() -> std.ffi.CFn<fn(mut Events, u64, i32) -> ()>
+    @c_symbol("ic_transform") fn transform_fn() -> std.ffi.CFn<fn(mut Events, u64, u32) -> ()>
+    @c_symbol("ic_caps") fn caps_fn() -> std.ffi.CFn<fn(mut Events, u64, u32) -> ()>
+    @c_symbol("ic_seat_name") fn seat_name_fn() -> std.ffi.CFn<fn(mut Events, u64, std.ffi.CStr) -> ()>
+    @c_symbol("ic_keymap") fn keymap_fn() -> std.ffi.CFn<fn(mut Events, u64, u32, i32, u32) -> ()>
+    @c_symbol("ic_enter") fn enter_fn() -> std.ffi.CFn<fn(mut Events, u64, u32, u64, u64) -> ()>
+    @c_symbol("ic_leave") fn leave_fn() -> std.ffi.CFn<fn(mut Events, u64, u32, u64) -> ()>
+    @c_symbol("ic_key") fn key_fn() -> std.ffi.CFn<fn(mut Events, u64, u32, u32, u32, u32) -> ()>
+    @c_symbol("ic_mods") fn mods_fn() -> std.ffi.CFn<fn(mut Events, u64, u32, u32, u32, u32, u32) -> ()>
+    @c_symbol("ic_repeat") fn repeat_fn() -> std.ffi.CFn<fn(mut Events, u64, i32, i32) -> ()>
+}
+
+@repr(C) @derive(Copy)
+priv struct Interface {
+    name:u64, version:i32, requests:i32, methods:u64, events:i32, listeners:u64
+}
+@repr(C) @derive(Copy)
+priv struct Message { name:u64, signature:u64, types:u64 }
+
+// One fixed allocation lives from before get_registry through display disconnect.
+// Static literal strings, interface references, listener vectors and userdata
+// never move. All pointers stored here are local to this connection.
+priv struct Store { base:u64, used:u64 = 0 }
+priv const BYTES:u64 = 16384
+priv fn put<T:std.Copy>(mut s:Store, x:T) -> u64 needs { std.Unsafe } {
+    let n = std.mem.size_of<T>()
+    assert std.mem.align_of<T>()<=8 && s.used+n<=BYTES
+    let addr = s.base+s.used
+    std.ffi.MutPtr.from_raw<T>(addr).write(x)
+    s.used += (n+7)/8*8
+    addr
+}
+
+priv fn msg(name:std.ffi.CStr, sig:std.ffi.CStr, types:u64) -> Message {
+    Message { name:name.as_ptr(),signature:sig.as_ptr(),types }
+}
+
+priv fn define(at:u64, name:std.ffi.CStr, version:i32, methods:[Message], events:[Message], mut s:Store) needs { std.Unsafe } {
+    let first = s.base+s.used
+    for m in methods { let _ = put(mut s,m) }
+    let second = s.base+s.used
+    for m in events { let _ = put(mut s,m) }
+    std.ffi.MutPtr.from_raw<Interface>(at).write(Interface {
+        name:name.as_ptr(),version,requests:methods.len().to_i32(),methods:first,
+        events:events.len().to_i32(),listeners:second
+    })
+}

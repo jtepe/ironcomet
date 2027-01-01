@@ -1,0 +1,128 @@
+namespace ironcomet.vk
+
+pub struct PlayOptions {
+    root:str = "data", windowed:bool = false, silent:bool = false,
+    frames:u64 = 0, pacing:bool = false
+}
+
+pub fn play_options(args:[str]) -> PlayOptions fails { LoaderError } {
+    let o = PlayOptions {}
+    let i:u64 = 1
+    while i<args.len() {
+        match args[i] {
+            "--windowed" => o.windowed = true,
+            "--silent" => o.silent = true,
+            "--pacing" => o.pacing = true,
+            "--asset-root" if i+1<args.len() => { i += 1; o.root = args[i].clone() },
+            "--frames" if i+1<args.len() => {
+                i += 1
+                o.frames = number(args[i])?.to_u64()
+                if o.frames==0 { fail .InvalidArguments("expected positive frame count") }
+            },
+            _ => fail .InvalidArguments("--play [--windowed] [--silent] [--pacing] [--frames N] [--asset-root DIR]"),
+        }
+        i += 1
+    }
+    move o
+}
+
+priv struct Flight {
+    mission:ironcomet.game.Mission, clock:ironcomet.game.Accumulator = ironcomet.game.Accumulator {},
+    previous:u64, shown:u64 = 0, last_present:u64 = 0, dropped:u64 = 0, reset:bool = false
+}
+
+priv fn tick(mut flight:Flight, level:ironcomet.game.Level, window:ironcomet.wl.Window, pause:bool, q:std.sync.Channel<ironcomet.audio.Cues>, silent:bool) needs { std.Unsafe, std.sys.Clock } fails { LoaderError } {
+    if !silent && q.is_closed() { fail .AudioUnavailable }
+    if pause && (flight.mission.mode==.Flight || flight.mission.mode==.Boss) {
+        flight.mission.paused = true
+    }
+    let now = std.sys.Clock.now()
+    let steps = flight.clock.advance(now-flight.previous)
+    flight.previous = now
+    for _ in 0..steps {
+        let old = flight.mission.mode
+        ironcomet.game.update(mut flight.mission,level,ironcomet.wl.input(window))
+        if silent { continue }
+        let mode = flight.mission.mode
+        if old!=mode && (mode==.Flight || mode==.Boss) { flight.reset = true }
+        let batch = ironcomet.audio.Cues { paused:flight.mission.paused,reset:flight.reset,sounds:flight.mission.world.sounds.clone() }
+        if q.try_send(move batch) is .Ok(_) { flight.reset = false } else { flight.dropped += 1 }
+    }
+}
+
+priv fn frames(mut window:ironcomet.wl.Window, surface:u64, choice:Choice, ctx:Context, renderer:Renderer, level:ironcomet.game.Level, opt:PlayOptions, q:std.sync.Channel<ironcomet.audio.Cues>) needs { Wsi, Gpu, Graphics, Storage, Discovery, ironcomet.wl.Client, std.os.Libc, std.Unsafe, std.sys.Clock, std.sys.Stdio } fails { LoaderError, std.sys.IoError } {
+    let base = Discovery.allocate(SCRATCH_BYTES)
+    if base==0 { fail .AllocationFailed }
+    let arena = Scratch { base }
+    defer release_scratch(move arena)
+    let flight = Flight { mission:ironcomet.game.title(9427),previous:std.sys.Clock.now() }
+    let done = false
+    while !done {
+        let start = ironcomet.wl.pump(mut window) catch { err => fail LoaderError.Wayland(err), }
+        if start.quit { break }
+        tick(mut flight,level,window,start.pause,q,opt.silent)?
+        if start.width==0 || start.height==0 { std.time.sleep(std.time.millis(5)); continue }
+        let caps = capabilities(choice.physical,surface)?
+        let (width,height) = extent(caps,start.width,start.height)
+        if width==0 || height==0 { std.time.sleep(std.time.millis(10)); continue }
+        arena.used = 0
+        let chain = create_chain(ctx,choice,surface,caps,width,height,mut arena) catch {
+            LoaderError.Vulkan { operation:_,result } if result==OUTDATED => continue,
+            err => fail err,
+        }
+        defer retire(ctx,move chain)
+        std.sys.Stdio.write_out("FIFO ${width}x$height scale=${start.scale} images=${chain.images.len()}\n")?
+        loop {
+            let f = ironcomet.wl.pump(mut window) catch { err => fail LoaderError.Wayland(err), }
+            if f.quit { done = true; break }
+            tick(mut flight,level,window,f.pause,q,opt.silent)?
+            if f.width!=start.width || f.height!=start.height || f.scale!=start.scale { break }
+            let fraction = flight.clock.phase.to_f32()/1000000000.0
+            let scene = ironcomet.render.mission(flight.mission,fraction)
+            let outcome = show_frame(ctx,renderer,chain,scene,mut arena)?
+            if outcome==.Resize { break }
+            if outcome==.Shown {
+                flight.shown += 1
+                let now = std.sys.Clock.now()
+                if opt.pacing && flight.last_present!=0 {
+                    std.sys.Stdio.write_out("present=${flight.shown} interval_ns=${now-flight.last_present}\n")?
+                }
+                flight.last_present = now
+                if opt.frames!=0 && flight.shown>=opt.frames { done = true; break }
+            }
+            continue
+        }
+    }
+    std.sys.Stdio.write_out("Wayland closed: frames=${flight.shown} dropped_audio_batches=${flight.dropped}\n")?
+}
+
+pub fn play(opt:PlayOptions, level:ironcomet.game.Level) needs { Loader, Discovery, Wsi, Gpu, Graphics, Storage, ironcomet.wl.Client, ironcomet.audio.Pcm, std.tasks.Tasks, std.os.Libc, std.Unsafe, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { LoaderError, std.sys.IoError } {
+    let window = ironcomet.wl.open(opt.windowed) catch { err => fail LoaderError.Wayland(err), }
+    defer ironcomet.wl.close(move window)
+    let session = session_for(extensions()?,layers()?,true)?
+    defer close_session(move session)
+    let surface:u64 = 0
+    let info = WaylandInfo { display:window.display,surface:window.surface }
+    check("vkCreateWaylandSurfaceKHR",Wsi.create(session.instance,info,0,mut surface))?
+    defer Wsi.destroy(session.instance,surface,0)
+    let choice = select_gpu(session.instance,surface)?
+    let ctx = open_context(choice,false)?
+    defer close_context(move ctx)
+    let renderer = open_renderer(ctx,opt.root)?
+    defer close_renderer(ctx,move renderer)
+    let q = std.sync.Channel.new<ironcomet.audio.Cues>(4)
+    defer std.sync.Channel.release(move q)
+    if opt.silent {
+        std.sys.Stdio.eprintln("Silent mode: ALSA disabled")
+        frames(mut window,surface,choice,ctx,renderer,level,opt,q)?
+        return
+    }
+    let ok = scope {
+        let job = fork { ironcomet.audio.worker(q,opt.root,false,0) }
+        errdefer { q.close(); let _ = std.tasks.Task.join_ok(move job) }
+        frames(mut window,surface,choice,ctx,renderer,level,opt,q)?
+        q.close()
+        std.tasks.Task.join_ok(move job)
+    }
+    if !ok { fail .AudioUnavailable }
+}

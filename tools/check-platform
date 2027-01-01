@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Sprite checks only. No audio hardware, physical input or desktop GPU assumed.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$HOME/.local/opt/ironcomet-deps/usr
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+[[ $# == 0 || ( $# == 1 && $1 == --weston ) ]] || exit 2
+tools/check-level
+readelf -d ./ironcomet > "$tmp/deps"
+if grep -Ei 'libX11|libxcb|RPATH|RUNPATH' "$tmp/deps"; then exit 1; fi
+for lib in libvulkan libwayland-client libasound; do grep -F "$lib.so" "$tmp/deps"; done
+
+# Verify our hand-written Blood wire signatures against the pinned XML, including
+# version prefixes, nullable arguments and registry.bind's dynamic new_id.
+python3 - "$root/share" <<'PY'
+import re, sys, xml.etree.ElementTree as ET
+from pathlib import Path
+source=Path('platform/interfaces.blood').read_text()
+xml={i.get('name'):i for file in ['wayland/wayland.xml','wayland-protocols/stable/xdg-shell/xdg-shell.xml']
+     for i in ET.parse(Path(sys.argv[1])/file).iter('interface')}
+seen=set()
+for name,version,block in re.findall(r'define\(\w+,c"(\w+)",(\d+),(.*?),mut s\)',source,re.S):
+    seen.add(name)
+    wire=[]
+    for kind in ['request','event']:
+        for m in xml[name].findall(kind):
+            if int(m.get('since','1'))>int(version): continue
+            sig=m.get('since','')
+            for arg in m.findall('arg'):
+                if arg.get('allow-null')=='true': sig+='?'
+                if arg.get('type')=='new_id' and not arg.get('interface'): sig+='su'
+                sig+=dict(int='i',uint='u',string='s',array='a',object='o',new_id='n',fd='h')[arg.get('type')]
+            wire.append((m.get('name'),sig))
+    if wire!=re.findall(r'msg\(c"(\w+)",c"([^"]*)"',block): sys.exit('XML mismatch: '+name)
+if len(seen)!=9: sys.exit('missing interface definitions')
+print('PASS: nine Wayland interfaces match XML message order and signatures')
+PY
+
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
+export XDG_RUNTIME_DIR=$root/../runtime
+mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+run() { timeout 30 tools/lavapipe env "$@"; }
+if run WAYLAND_DISPLAY="$tmp/no-socket" ./ironcomet --play --silent >"$tmp/missing" 2>&1; then exit 1; fi
+grep -F 'NoDisplay' "$tmp/missing"
+if run ALSA_CONFIG_PATH="$tmp/no-config" ./ironcomet --audio-test >"$tmp/audio" 2>&1; then exit 1; fi
+grep -F 'ALSA unavailable: open' "$tmp/audio"
+run ALSA_CONFIG_PATH="$root/share/alsa/alsa.conf" ./ironcomet --audio-test --null >"$tmp/null" 2>&1
+grep -F 'ALSA null: 48000 Hz S16_LE stereo' "$tmp/null"
+grep -F 'ALSA shutdown: 48000 frames' "$tmp/null"
+echo 'PASS: missing display, missing ALSA default and null PCM worker'
+[[ ${1:-} == --weston ]] || exit 0
+[[ -S $XDG_RUNTIME_DIR/ic-test ]] || { echo 'Start tools/test-weston as documented in README.md' >&2; exit 1; }
+# Force a null default only in this private test process. Kiosk mode always
+# configures the same logical size regardless of the initial fullscreen request.
+printf 'pcm.!default { type null }\n' > "$tmp/null.conf"
+for mode in fullscreen windowed; do
+    args=(--silent)
+    if [[ $mode == windowed ]]; then args=(--windowed); fi
+    log=$tmp/$mode
+    if ! run WAYLAND_DISPLAY=ic-test WAYLAND_DEBUG=client VK_LAYER_VALIDATE_SYNC=1 ALSA_CONFIG_PATH="$tmp/null.conf" \
+          ./ironcomet --play --frames 20 --pacing "${args[@]}" >"$log" 2>&1 ||
+       grep -Eqi 'Vulkan debug:|VUID-|Validation (Error|Warning)|SYNC-HAZARD|protocol error' "$log"; then
+        tail -100 "$log" >&2; exit 1
+    fi
+    grep -F 'Validation: true, debug utils: true' "$log"
+    grep -E 'Wayland GPU: .*Lavapipe=true' "$log"
+    grep -E '^FIFO (800x600 scale=1|1600x1200 scale=2)' "$log"
+    grep -q '^FIFO 1600x1200 scale=2' "$log"
+    grep -F 'Wayland closed: frames=20' "$log"
+    [[ $(grep -c '^present=' "$log") == 19 ]]
+    awk '/wl_surface#[0-9]+\.commit\(/ {commit=1}
+         /xdg_surface#[0-9]+\.ack_configure\(/ && commit {ack=1}
+         /wl_surface#[0-9]+\.attach\(/ {if (!ack) exit 1; presented=1}
+         END {if (!presented) exit 1}' "$log"
+    if [[ $mode == fullscreen ]]; then
+        grep -q 'xdg_toplevel.*\.set_fullscreen(' "$log"
+        grep -F 'Silent mode: ALSA disabled' "$log"
+    else
+        if grep -q 'xdg_toplevel.*\.set_fullscreen(' "$log"; then exit 1; fi
+        grep -F 'ALSA default: 48000 Hz S16_LE stereo' "$log"
+        grep -E 'ALSA shutdown: [1-9][0-9]* frames' "$log"
+    fi
+done
+echo 'PASS: Weston headless WSI, configure/ack, FIFO, 2x scale and shutdown (not a desktop pass)'

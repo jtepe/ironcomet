@@ -1,0 +1,133 @@
+namespace ironcomet.audio
+
+// Linux LP64. No shared pcm handles: the worker opens, writes and closes.
+pub shareable extern service Pcm {
+    fn open(mut pcm:u64, name:std.ffi.CStr, stream:i32, mode:i32) -> i32 = "snd_pcm_open"
+    fn close(pcm:u64) -> i32 = "snd_pcm_close"
+    fn setup(pcm:u64, format:i32, access:i32, channels:u32, rate:u32, resample:i32, latency:u32) -> i32 = "snd_pcm_set_params"
+    fn allocate(mut params:u64) -> i32 = "snd_pcm_hw_params_malloc"
+    fn free(params:u64) = "snd_pcm_hw_params_free"
+    fn current(pcm:u64, params:u64) -> i32 = "snd_pcm_hw_params_current"
+    fn rate(params:u64, mut value:u32, dir:u64) -> i32 = "snd_pcm_hw_params_get_rate"
+    fn channels(params:u64, mut value:u32) -> i32 = "snd_pcm_hw_params_get_channels"
+    fn format(params:u64, mut value:i32) -> i32 = "snd_pcm_hw_params_get_format"
+    fn avail(pcm:u64) -> i64 = "snd_pcm_avail_update"
+    fn wait(pcm:u64, timeout:i32) -> i32 = "snd_pcm_wait"
+    fn write(pcm:u64, @ptr samples:[i16], frames:u64) -> i64 = "snd_pcm_writei"
+    fn recover(pcm:u64, error:i32, silent:i32) -> i32 = "snd_pcm_recover"
+    fn drop(pcm:u64) -> i32 = "snd_pcm_drop"
+}
+
+pub struct Cues {
+    paused:bool = false, reset:bool = false, sounds:Vec<ironcomet.game.Sound>
+}
+
+@derive(Show)
+priv enum DeviceError { Alsa { call:str, code:i32 }, Format, Stalled }
+
+priv fn success(call:str, code:i32) fails { DeviceError } {
+    if code<0 { fail .Alsa { call:call.clone(),code } }
+}
+
+priv fn configure(pcm:u64) needs { Pcm } fails { DeviceError } {
+    // S16_LE, RW_INTERLEAVED, no automatic rate conversion; 40 ms target.
+    success("set_params",Pcm.setup(pcm,2,3,2,48000,0,40000))?
+    let params:u64 = 0
+    success("allocate",Pcm.allocate(mut params))?
+    defer Pcm.free(params)
+    success("current",Pcm.current(pcm,params))?
+    let rate:u32 = 0
+    let channels:u32 = 0
+    let format:i32 = 0
+    success("rate",Pcm.rate(params,mut rate,0))?
+    success("channels",Pcm.channels(params,mut channels))?
+    success("format",Pcm.format(params,mut format))?
+    if rate!=48000 || format!=2 || channels!=2 { fail .Format }
+}
+
+priv fn recover(pcm:u64, code:i32) needs { Pcm, std.sys.Stdio } fails { DeviceError } {
+    if code== -std.os.EAGAIN || code== -std.os.EINTR { return }
+    success("recover",Pcm.recover(pcm,code,1))?
+    std.sys.Stdio.eprintln("ALSA recovered from $code")
+}
+
+// Interleave short writes with cancellation checks. Only advance the sample
+// cursor by the number of complete stereo frames actually accepted.
+priv fn stream(q:std.sync.Channel<Cues>, root:str, null_test:bool, limit:u64) needs { Pcm, std.sys.Stdio, std.sys.Fs } fails { DeviceError, Error, std.sys.IoError } {
+    let pcm:u64 = 0
+    let name = if null_test { c"null" } else { c"default" }
+    success("open",Pcm.open(mut pcm,name,0,1))?
+    defer { let _ = Pcm.close(pcm) }
+    configure(pcm)?
+    defer { let _ = Pcm.drop(pcm) }
+    let mixer = soundtrack(root)?
+    std.sys.Stdio.eprintln("ALSA ${name.to_str() ?? "?"}: 48000 Hz S16_LE stereo")
+    let block:Vec<i16> = Vec.filled(480,0)
+    let paused = false
+    let at:u64 = 240
+    let written:u64 = 0
+    let stalls:u32 = 0
+    while !q.is_closed() && (limit==0 || written<limit) {
+        stalls += 1
+        if stalls>500 { fail .Stalled }
+        let available = Pcm.avail(pcm)
+        if available<0 {
+            recover(pcm,available.to_i32())?
+            continue
+        }
+        if available==0 {
+            let result = Pcm.wait(pcm,5)
+            if result<0 { recover(pcm,result)? }
+            continue
+        }
+        if at==240 {
+            while q.try_recv() is .Ok(cues) {
+                paused = cues.paused
+                if cues.reset { mixer.stop(.Effect) }
+                if !paused { trigger(mut mixer,cues.sounds)? }
+            }
+            if paused { for v in mut block { v = 0 } } else { mixer.mix(mut block)? }
+            at = 0
+        }
+        let count = std.num.min(available.to_u64(),240-at)
+        let n = Pcm.write(pcm,block[at*2..],count)
+        if n<0 { recover(pcm,n.to_i32())?; continue }
+        if n>0 {
+            stalls = 0
+            at += n.to_u64()
+            written += n.to_u64()
+        }
+    }
+    std.sys.Stdio.eprintln("ALSA shutdown: $written frames")
+}
+
+pub fn worker(q:std.sync.Channel<Cues>, root:str, null_test:bool, limit:u64) -> bool needs { Pcm, std.sys.Stdio, std.sys.Fs } {
+    defer q.close()
+    try {
+        stream(q,root,null_test,limit)?
+        true
+    } catch {
+        DeviceError.Alsa { call,code } => {
+            std.sys.Stdio.eprintln("ALSA unavailable: $call returned $code. Check PipeWire ALSA default or use --play --silent.")
+            false
+        },
+        std.sys.IoError { kind,path } => {
+            std.sys.Stdio.eprintln("Audio I/O: $kind at $path")
+            false
+        },
+        _ => {
+            std.sys.Stdio.eprintln("ALSA format, stream or mixer failure; use --play --silent.")
+            false
+        },
+    }
+}
+
+pub fn test_device(null_test:bool) -> bool needs { Pcm, std.tasks.Tasks, std.sys.Stdio, std.sys.Fs } {
+    let q = std.sync.Channel.new<Cues>(4)
+    defer std.sync.Channel.release(move q)
+    let _ = q.try_send(Cues { sounds:[ironcomet.game.Sound { cue:.Fire,x:640 }] })
+    scope {
+        let job = fork { worker(q,"data",null_test,48000) }
+        std.tasks.Task.join_ok(move job)
+    }
+}

@@ -1,14 +1,16 @@
 # Iron Comet — Orbital Foundry
 
-One original horizontal arcade shooter level for Linux x86-64. The current
-build runs the whole game from input files, without a window or audio device.
-It does **not** yet accept live keyboard input, present frames, or play audio.
+One original horizontal arcade shooter level for Linux x86-64. Use `--play`
+for native Wayland/Vulkan and ALSA, or `--headless` for deterministic replay.
+The desktop path has passed software integration tests only. Fedora/KDE,
+physical keyboard input, the target GPU and audible output are still pending.
 
 ## Build and check
 
 Use Blood 0.0.28 and Clang. Run from this directory, not its parent.
 On the Ubuntu Sprite, `tools/setup-vulkan` installs the locked packages from
-`tools/ubuntu-vulkan.lock` under the user's home directory if needed.
+`tools/ubuntu-vulkan.lock` and `tools/ubuntu-desktop.lock` under
+`~/.local/opt/ironcomet-deps/`. No system packages are changed.
 `tools/lavapipe` scopes the local loader, validation layer and CPU driver to
 one test command. Don't use this launcher as a desktop default.
 
@@ -17,14 +19,76 @@ tools/check-vulkan
 tools/lavapipe blood test
 blood check && blood lint
 tools/lavapipe blood build --release -o ironcomet
-tools/check-level
+tools/check-platform  # includes tools/check-level and the preceding suites
 ```
 
-With a system Vulkan development library, use `blood test` and
+With system Vulkan, Wayland client and ALSA development libraries, use `blood test` and
 `blood build --release -o ironcomet` directly. The complete runtime package
 is **ironcomet + data/**, including the offline SPIR-V, QOI and WAV files.
 Use `tools/build-atlases`, `tools/build-soundtrack` and `tools/build-shaders`
 on the Sprite to regenerate them. See [asset origins](source-art/README.md).
+
+## Play on Fedora 45 / KDE Plasma Wayland
+
+Use the system loader and Radeon driver, **not** `tools/lavapipe` or the
+Ubuntu packages. Build with the linker names supplied by `vulkan-loader-devel`,
+`wayland-devel` and `alsa-lib-devel`. Run from the package directory, or
+supply `--asset-root /absolute/path/to/data`.
+
+```sh
+blood build --release -o ironcomet
+env -u DISPLAY ./ironcomet --play
+./ironcomet --play --windowed --pacing
+./ironcomet --play --silent
+```
+
+Default is fullscreen. F11 toggles windowed/fullscreen; use the compositor's
+resize and close controls (e.g. Alt+F4 to quit). Enter starts or retries,
+arrows move, hold Z to fire, X spends energy, Escape pauses/resumes, and N
+starts fresh from pause or an end screen. These are physical key positions.
+Focus loss releases held controls and pauses active play. Requires xdg-shell,
+wl_compositor v4+ and a wl_seat v5+ keyboard. Buffer scale uses the v6 surface
+preference or the largest entered v3 output scale on older compositors.
+The Vulkan device needs FIFO, swapchain transfers and nearest blit support
+to BGRA8 or RGBA8 UNORM. Resize never changes the 1280×720 simulation.
+
+Audio opens ALSA `default`, not a hardware device. Check that `pipewire-alsa`
+is installed and that the game appears in `wpctl status` / `pw-top` while
+playing. If output fails, fix routing or explicitly use `--silent`.
+`./ironcomet --audio-test` tests the default PCM for 48,000 frames;
+`--audio-test --null` uses ALSA's non-audible, unclocked null sink instead.
+Only the worker touches the PCM and mixer. The game uses a four-tick,
+nonblocking cue queue; the worker writes at most 240 stereo frames at a
+time according to device availability. Check dropped batches on exit.
+
+For acceptance, record `rpm -q kwin-wayland mesa-vulkan-drivers pipewire-alsa`,
+`vulkaninfo --summary`, the session type, the game's **Wayland GPU** line
+(expect RX 9070, not llvmpipe), and PipeWire stream details. Test both modes,
+focus changes, resizing, different scale factors, clean close/restarts and
+a full playthrough with sound. `--pacing` logs monotonic intervals between
+returns from presentation, not physical scanout timestamps. Use `--frames N`
+to end after N successful frames; omit for normal play.
+
+## Optional Sprite Wayland integration test
+
+The additional SHA-512 lock `tools/ubuntu-weston.lock` is for Weston 14.0.2
+and its local runtime libraries only. No X server or network port is used.
+After starting the private service, wait for its `ic-test` socket before
+running the check. Remove the service afterward.
+
+```sh
+tools/setup-vulkan --with-weston
+sprite-env services create ironcomet-weston --cmd "$PWD/tools/test-weston"
+tools/check-platform --weston
+sprite-env services delete ironcomet-weston
+```
+
+This tests Wayland protocol order, presentation, scale change and swapchain
+recreation under synchronization validation, both initial fullscreen requests
+and windowed launches, silent mode and a process-local null ALSA default.
+The kiosk compositor sets the same size in both modes and supplies no physical
+keyboard. Listener ABI tests inject key, focus, configure and close events.
+None of these checks verifies desktop interaction, GPU pacing or audibility.
 
 ## Replay
 
