@@ -19,17 +19,17 @@ pub fn renderer_test(extensions: [Extension], layers: [Layer], args: [str]) need
     let scene = if stress { ironcomet.render.Scene { items:[] } } else if pattern {
         ironcomet.render.pattern()
     } else { ironcomet.render.demo(tick,0.0) }
-    render_offscreen(extensions,layers,scene,path,tick,width,height,stress)?
+    render_offscreen("data",extensions,layers,scene,path,tick,width,height,stress)?
 }
 
-pub fn render_offscreen(extensions: [Extension], layers: [Layer], frame: ironcomet.render.Scene, path: str, tick: u64, width: u32, height: u32, stress: bool) needs { Loader, Discovery, Gpu, Graphics, Storage, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { LoaderError, std.sys.IoError } {
+pub fn render_offscreen(root: str, extensions: [Extension], layers: [Layer], frame: ironcomet.render.Scene, path: str, tick: u64, width: u32, height: u32, stress: bool) needs { Loader, Discovery, Gpu, Graphics, Storage, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { LoaderError, std.sys.IoError } {
     let session = open_session(extensions,layers)?
     defer close_session(move session)
     let choice = inspect(session.instance)?
     check_output(choice.physical,width,height)?
     let ctx = open_context(choice,false)?
     defer close_context(move ctx)
-    let renderer = open_renderer(ctx)?
+    let renderer = open_renderer(ctx,root)?
     defer close_renderer(ctx,move renderer)
     let output = rgba_image(ctx,width,height,3)?
     defer close_image(ctx,move output)

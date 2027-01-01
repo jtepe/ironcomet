@@ -40,7 +40,7 @@ pub enum Weapon { Cannon, Laser, Missile, Satellite, Hostile }
 @derive(Copy, Show)
 pub struct Shot { pos: Point, speed: Point, weapon: Weapon, live: bool = true }
 @derive(Copy, Show, Eq)
-pub enum Cue { Fire, EnemyFire, Kill, Pickup, Upgrade, Absorb, Death, Respawn }
+pub enum Cue { Fire, EnemyFire, Kill, Pickup, Upgrade, Absorb, Death, Respawn, Lock, Beam, Breach, Clear }
 @derive(Copy, Show)
 pub struct Sound { cue: Cue, x: i32 }
 @derive(Show)
@@ -166,6 +166,11 @@ priv fn advance_enemies(mut s: State) {
 }
 
 pub fn step(mut s: State, level: Level, input: Input) {
+    let bursts: Vec<Burst> = []
+    flight(mut s,level,input,mut bursts)
+}
+
+priv fn flight(mut s: State, level: Level, input: Input, mut bursts: Vec<Burst>) {
     s.sounds.clear()
     if s.pilot.lives == 0 { return }
     spawn(mut s,level)
@@ -175,6 +180,13 @@ pub fn step(mut s: State, level: Level, input: Input) {
     for o in mut s.objects { o.pos.x -= 5 }
     projectiles(mut s)
     contacts(mut s)
+    for e in s.enemies {
+        if e.hp<=0 && bursts.len()<64 { bursts.push(Burst { pos:e.pos }) }
+    }
+    finish_tick(mut s)
+}
+
+priv fn finish_tick(mut s: State) {
     s.enemies.retain { e => e.hp>0 && e.pos.x >= -32 }
     s.objects.retain { o => o.amount>0 && o.pos.x >= -32 }
     s.shots.retain { b => b.live && b.pos.x >= -128 && b.pos.x<=1408 && b.pos.y>=60 && b.pos.y<=640 }

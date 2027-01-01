@@ -1,0 +1,88 @@
+namespace ironcomet.game
+
+// The Anvil: a pair of broadside guns around a vulnerable furnace.
+// Age counts ticks in this phase. The hull enters from the right, then
+// traverses a slow triangle wave; the exposed eye changes color at half HP.
+pub const ARMOR: i32 = 720
+@derive(Copy, Show)
+pub struct Anvil {
+    hp: i32 = ARMOR, age: u64 = 0, overdrive: bool = false,
+    x: i32 = 1320, y: i32 = 348, target: i32 = 348, flash: u32 = 0
+}
+pub fn charging(b: Anvil) -> bool { b.overdrive && b.age%210>=90 && b.age%210<150 }
+pub fn firing(b: Anvil) -> bool { b.overdrive && b.age%210>=150 && b.age%210<174 }
+pub fn salvo_warning(b: Anvil) -> bool {
+    if b.overdrive { return b.age%210>=20 && b.age%210<60 }
+    b.age%156>=72 && b.age%156<120
+}
+
+priv fn attacks(mut s: State, mut b: Anvil) {
+    b.age += 1
+    if b.flash>0 { b.flash -= 1 }
+    b.x = std.num.max(918,b.x-5)
+    let amplitude: i32 = if b.overdrive { 84 } else { 54 }
+    let phase = (b.age%(amplitude*4).to_u64()).to_i32()
+    let desired = 348+amplitude-std.i32.abs((phase+amplitude)%(4*amplitude)-2*amplitude)
+    // Ease into the wider path instead of jumping at the phase change.
+    b.y += std.num.clamp(desired-b.y,-3,3)
+    let t = b.age%210
+    if (!b.overdrive && b.age%156==120) || (b.overdrive && t==60) {
+        // Stagger the two combs by half a lane in overdrive.
+        for i in 0..2 {
+            let y = b.y-126+i.to_i32()*252
+            for j in 0..3 {
+                let vy = j.to_i32()*2-2
+                if b.overdrive { vy += i.to_i32() }
+                launch(mut s.shots,.Hostile,b.x,y,-8,vy)
+            }
+        }
+        emit(mut s.sounds,.EnemyFire,b.x)
+    }
+    if !b.overdrive && b.age%156==155 {
+        let vy = std.num.clamp((s.pilot.pos.y-b.y)/84,-5,5)
+        launch(mut s.shots,.Hostile,b.x,b.y,-9,vy)
+        emit(mut s.sounds,.EnemyFire,b.x)
+    }
+    if b.overdrive && t==90 {
+        b.target = s.pilot.pos.y
+        emit(mut s.sounds,.Lock,640)
+    }
+    if b.overdrive && t==150 { emit(mut s.sounds,.Beam,640) }
+}
+
+priv fn showdown(mut s: State, mut boss: Anvil, input: Input) {
+    control(mut s.pilot,input,input.activate && !s.held,mut s.shots,mut s.sounds)
+    s.held = input.activate
+    attacks(mut s,mut boss)
+    let p = s.pilot.pos
+    let contact = p.x+16>=boss.x && std.i32.abs(p.y-boss.y)<=200
+    if contact { s.pilot.pos.x = boss.x-17 }
+    if contact ||
+        firing(boss) && p.x<=1076 && std.i32.abs(p.y-boss.target)<=27 {
+        damage(mut s.pilot,mut s.sounds)
+    }
+    // No formations or obstacles survive the approach. Resolve the leading
+    // edge crossing before the shared projectile pass moves each shot.
+    for shot in mut s.shots {
+        if shot.weapon == .Hostile { continue }
+        if shot.weapon == .Missile {
+            shot.speed.y = std.num.clamp(boss.y-shot.pos.y,-7,7)
+        }
+        if shot.pos.x+shot.speed.x<boss.x || shot.pos.x>boss.x+330 { continue }
+        let dy = std.i32.abs(shot.pos.y-boss.y)
+        if dy>200 { continue }
+        shot.live = false
+        if dy>54 || boss.x>918 { continue }
+        let power: i32 = if shot.weapon == .Laser || shot.weapon == .Missile { 3 } else { 1 }
+        boss.hp = std.num.max(0,boss.hp-power)
+        boss.flash = 3
+    }
+    projectiles(mut s)
+    finish_tick(mut s)
+    if !boss.overdrive && boss.hp<=ARMOR/2 {
+        boss.overdrive = true
+        boss.age = 0
+        s.shots.clear()
+        emit(mut s.sounds,.Breach,640)
+    }
+}

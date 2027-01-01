@@ -1,0 +1,34 @@
+namespace ironcomet.game
+
+@derive(Copy)
+pub struct Change { tick: u64, keys: Keys }
+
+pub fn replay(file: str, source: str) -> Vec<Change> fails { LevelError } {
+    let changes: Vec<Change> = []
+    let line: u64 = 0
+    for raw in source.lines() {
+        line += 1
+        let row = raw.trim()
+        if row.is_empty() || row.starts_with("#") { continue }
+        let fields = std.text.split_whitespace(row)
+        if fields.len()<2 || row.len()>128 { fail invalid(file,line,"expected tick and held keys or -") }
+        let n = integer(file,line,fields[0])?
+        if n<0 || (!changes.is_empty() && n.to_u64()<=changes[changes.len()-1].tick) {
+            fail invalid(file,line,"expected strictly increasing nonnegative ticks")
+        }
+        let k = Keys {}
+        for key in fields[1..] {
+            match key {
+                "-" if fields.len()==2 => (),
+                "enter" => k.enter = true, "esc" => k.escape = true, "n" => k.new_game = true,
+                "left" => k.pilot.left = true, "right" => k.pilot.right = true,
+                "up" => k.pilot.up = true, "down" => k.pilot.down = true,
+                "z" => k.pilot.fire = true, "x" => k.pilot.activate = true,
+                _ => fail invalid(file,line,"unknown key '$key'"),
+            }
+        }
+        changes.push(Change { tick:n.to_u64(),keys:k })
+    }
+    if changes.is_empty() { fail invalid(file,1,"empty replay") }
+    move changes
+}

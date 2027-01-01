@@ -19,9 +19,9 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } fa
         return
     }
     provide { std.Unsafe, vk.Loader, vk.Discovery, vk.Gpu, vk.Storage, vk.Graphics } {
-        if args.len()>0 && args[0]=="--sim-test" {
+        if args.len()>0 && (args[0]=="--sim-test" || args[0]=="--headless") {
             try {
-                simulation_test(args)?
+                if args[0]=="--headless" { headless(args)? } else { simulation_test(args)? }
             } catch {
                 game.LevelError { file,line,reason } => {
                     std.sys.Stdio.eprintln("$file:$line: $reason")
@@ -30,6 +30,10 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } fa
                 std.sys.IoError { kind, path } => {
                     std.sys.Stdio.eprintln("Simulation I/O failure: $kind at $path")
                     fail std.sys.IoError { kind, path }
+                },
+                vk.LoaderError.InvalidArguments(reason) => {
+                    std.sys.Stdio.eprintln(reason)
+                    fail vk.LoaderError.InvalidArguments(reason)
                 },
                 err => fail err,
             }

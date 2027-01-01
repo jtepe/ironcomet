@@ -1,0 +1,185 @@
+namespace ironcomet.render
+
+priv fn centered(mut items: Vec<Quad>, label: str, y: f32, scale: f32, rgb: u32) {
+    text(mut items,label,640.0-(label.len().to_f32()*3.0-0.5)*scale,y,scale,rgb)
+}
+
+// Extruded italic wordmark cut from the project's own bitmap alphabet.
+priv fn logo(mut items: Vec<Quad>) {
+    let word = "IRON COMET"
+    for pass in 0..3 {
+        for i in 0..word.len() {
+            let glyph = std.bytes.find_byte(GLYPHS,0,GLYPHS.len(),word.byte(i))
+            if glyph==GLYPHS.len() { continue }
+            for j in 0..7 {
+                let tile = Tile { x:1+(glyph%16).to_u32()*8,y:1+(glyph/16).to_u32()*10+j.to_u32(),w:5,h:1 }
+                let x = 156.0+i.to_f32()*102.0-j.to_f32()*5.0
+                let y = 128.0+j.to_f32()*19.0
+                let top: [u32;7] = [0xffffff,0xe5f5ff,0xcfeaff,0x9dc5e3,0x729abf,0xc0dafa,0xf5fbff]
+                let hot: [u32;7] = [0xffef9a,0xffbe65,0xffa450,0xff783f,0xfa5442,0xeb3842,0xff6b48]
+                let rgb: u32 = if pass==0 { 0x3b153b } else if i<4 { top[j] } else { hot[j] }
+                let dest = if pass==0 { rect(x-5.0,y+6.0,85.0,26.0) } else { rect(x+6.0*(pass-1).to_f32(),y,85.0,19.0) }
+                items.push(Quad { layer:.Hud,atlas:.Font,tile,dest,rgb })
+            }
+        }
+    }
+}
+priv fn title_scene() -> Scene {
+    let items: Vec<Quad> = []
+    backdrop(mut items,0,false)
+    for i in 0..46 {
+        block(mut items,.Effects,rect(0.0,i.to_f32()*7.0,1280.0,7.0),0x090822,std.num.min(0.8,(46.0-i.to_f32())*0.067))
+    }
+    block(mut items,.Effects,rect(0.0,0.0,1280.0,720.0),0x090d23,0.3)
+    for i in 0..8 {
+        let y = 359.0+i.to_f32()*9.0
+        block(mut items,.Hud,rect(0.0,y,510.0,3.0),0x43dfff,0.08+0.04*i.to_f32())
+    }
+    glow(mut items,.Hud,rect(70.0,240.0,650.0,300.0),0x00beff,0.95)
+    items.push(Quad { layer:.Hud,tile:Tile { x:129,y:109,w:14,h:10 },dest:rect(232.0,346.0,238.0,100.0) })
+    items.push(Quad { layer:.Hud,tile:SHIP,dest:rect(460.0,292.0,400.0,200.0) })
+    centered(mut items,"O R B I T A L   F O U N D R Y    /    0 1",68.0,2.0,0x8bf6ff)
+    logo(mut items)
+    block(mut items,.Hud,rect(436.0,531.0,408.0,64.0),0x070f23,0.94)
+    block(mut items,.Hud,rect(436.0,531.0,4.0,64.0),0xff794d,1.0)
+    block(mut items,.Hud,rect(840.0,531.0,4.0,64.0),0xff794d,1.0)
+    centered(mut items,"ENTER / LAUNCH",549.0,4.0,0xffeaaf)
+    block(mut items,.Hud,rect(0.0,648.0,1280.0,72.0),0x070d21,0.95)
+    centered(mut items,"ARROWS  MOVE     Z  FIRE     X  EQUIP     ESC  PAUSE",677.0,2.0,0x93dceb)
+    Scene { items }
+}
+
+priv fn forge(mut items: Vec<Quad>, b: ironcomet.game.Anvil) {
+    let x = b.x.to_f32()
+    let y = b.y.to_f32()
+    let color: u32 = if b.overdrive { 0xff2471 } else { 0xff8832 }
+    let tint: u32 = if b.overdrive { 0xffadc8 } else { 0xffffff }
+    items.push(Quad { layer:.Ships,tile:Tile { x:257,y:1,w:128,h:144 },
+        dest:rect(x,y-216.0,384.0,432.0),rgb:tint })
+    // Spin the ports independently of the armored chassis.
+    for i in 0..12 {
+        let angle = i.to_f32()*0.5235988+(b.age%360).to_f32()*0.0349066
+        let u = x+114.0+std.f32.cos(angle)*55.0
+        let v = y-4.0+std.f32.sin(angle)*55.0
+        block(mut items,.Ships,rect(u,v,10.0,10.0),color,1.0)
+    }
+    glow(mut items,.Effects,rect(x-33.0,y-150.0,300.0,300.0),color,1.0)
+    let core: u32 = if b.flash>0 { 0xffffff } else { 0xffefb7 }
+    for i in 0..11 {
+        let w = 82.0-std.f32.abs(i.to_f32()-5.0)*6.0
+        block(mut items,.Effects,rect(x+117.0-w/2.0,y-33.0+i.to_f32()*6.0,w,6.0),color,1.0)
+    }
+    block(mut items,.Effects,rect(x+81.0,y-8.0,72.0,16.0),core,1.0)
+    block(mut items,.Effects,rect(x+109.0,y-27.0,16.0,54.0),core,1.0)
+    if ironcomet.game.salvo_warning(b) {
+        for i in 0..2 {
+            let v = y-126.0+i.to_f32()*252.0
+            glow(mut items,.Effects,rect(x-90.0,v-80.0,180.0,160.0),color,1.0)
+            for j in 0..9 {
+                block(mut items,.Effects,rect(x-24.0-j.to_f32()*22.0,v-2.0,10.0,4.0),0xffc761,0.95)
+            }
+        }
+    }
+    let target = b.target.to_f32()
+    if ironcomet.game.charging(b) || ironcomet.game.firing(b) {
+        let length = std.f32.abs(target-y)
+        block(mut items,.Effects,rect(1046.0,std.num.min(y,target),14.0,length),0xc53062,1.0)
+        block(mut items,.Effects,rect(1051.0,std.num.min(y,target),4.0,length),0xffb568,1.0)
+        glow(mut items,.Effects,rect(976.0,target-85.0,170.0,170.0),color,1.0)
+        block(mut items,.Effects,rect(1042.0,target-15.0,30.0,30.0),color,1.0)
+    }
+    if ironcomet.game.charging(b) {
+        for i in 0..34 {
+            block(mut items,.Effects,rect(i.to_f32()*32.0,target-2.0,21.0,4.0),0xff5481,1.0)
+        }
+        for i in 0..2 {
+            block(mut items,.Effects,rect(0.0,target-20.0+i.to_f32()*38.0,1060.0,2.0),0xff8b85,0.9)
+        }
+        block(mut items,.Hud,rect(453.0,target-14.0,204.0,28.0),0x340e23,0.95)
+        text(mut items,"RAIL LOCK / MOVE",460.0,target-7.0,2.0,0xffcc86)
+    }
+    if ironcomet.game.firing(b) {
+        block(mut items,.Effects,rect(0.0,target-19.0,1060.0,38.0),color,1.0)
+        block(mut items,.Effects,rect(0.0,target-10.0,1060.0,20.0),0xfff5bb,1.0)
+        glow(mut items,.Effects,rect(0.0,target-83.0,1920.0,166.0),color,0.95)
+    }
+}
+
+// Far side of the foundry. Shift reflected furnace light gradually at
+// each sector boundary; sparks stay behind the playfield.
+priv fn orbital(mut items: Vec<Quad>, t: u64) {
+    let sector = std.num.min(t/1800,6)
+    let tint: [u32;7] = [0x392755,0x084278,0x942418,0x143865,0xb02a14,0x471447,0x130923]
+    let mix = std.num.min(1.0,(t%1800).to_f32()/180.0)
+    if sector>0 {
+        block(mut items,.Sky,rect(0.0,0.0,1280.0,720.0),tint[sector-1],0.35*(1.0-mix))
+    }
+    block(mut items,.Sky,rect(0.0,0.0,1280.0,720.0),tint[sector],0.35*mix)
+    let station = 1280.0-((1160+t/2)%1940).to_f32()
+    items.push(Quad { layer:.Scenery,tile:Tile { x:257,y:150,w:192,h:88 },
+        dest:rect(station,132.0,576.0,264.0),rgb:0xb18fa8,alpha:0.85 })
+    if sector==2 || sector==4 || sector==5 {
+        glow(mut items,.Scenery,rect(-240.0,285.0,1760.0,620.0),0xff4c14,0.6)
+        for i in 0..84 {
+            let age = (t+i*29)%277
+            let x = ((i*503+1920-age*(2+i%3))%1280).to_f32()
+            let y = 630.0-age.to_f32()*1.5
+            block(mut items,.Scenery,rect(x,y,5.0,2.0),0xffad52,0.8-age.to_f32()*0.0028)
+        }
+    }
+}
+
+priv fn dashboard(mut items: Vec<Quad>, m: ironcomet.game.Mission) {
+    let t = m.world.tick
+    block(mut items,.Hud,rect(0.0,648.0,1280.0,72.0),0x050d20,0.96)
+    let bar: f32 = 0.0
+    let color: u32 = 0x50e4f9
+    if ironcomet.game.saved(m) {
+        bar = m.boss.hp.to_f32()/ironcomet.game.ARMOR.to_f32()
+        color = if m.boss.overdrive { 0xff4c83 } else { 0xff9552 }
+        let label = if m.boss.overdrive { "ANVIL  /  02  RAIL" } else { "ANVIL  /  01  GUNS" }
+        text(mut items,label,30.0,675.0,3.0,color)
+    } else {
+        let names: [str;6] = ["ARRIVAL","COUNTERWEIGHTS","CRANE FOREST","DRYDOCK","SLAG RUN","LAST PRESS"]
+        let i = std.num.min(t/1800,5)
+        text(mut items,"0${i+1} / ${names[i]}",30.0,675.0,3.0,color)
+        bar = t.to_f32()/10800.0
+        if t>10560 {
+            centered(mut items,"WARNING / ANVIL",120.0,4.0,0xffab65)
+        } else if t<1500 {
+            centered(mut items,"Z  FIRE     X  EQUIP HIGHLIGHTED SYSTEM",90.0,2.0,0xffedac)
+        }
+    }
+    for i in 0..60 {
+        let rgb: u32 = if i.to_f32()<bar*60.0 { color } else { 0x263756 }
+        block(mut items,.Hud,rect(410.0+i.to_f32()*14.0,676.0,11.0,15.0),rgb,1.0)
+    }
+}
+
+pub fn mission(m: ironcomet.game.Mission, fraction: f32) -> Scene {
+    if m.mode == .Title { return title_scene() }
+    let scene = battlefield(m.world,fraction,true)
+    if ironcomet.game.saved(m) && m.mode != .Victory { forge(mut scene.items,m.boss) }
+    for burst in m.bursts {
+        let x = burst.pos.x.to_f32()-burst.age.to_f32()*2.0
+        let y = burst.pos.y.to_f32()
+        let tile = Tile { x:1+42*(burst.age/4),y:302,w:40,h:40 }
+        scene.items.push(Quad { layer:.Effects,tile,dest:rect(x-40.0,y-40.0,80.0,80.0) })
+        glow(mut scene.items,.Effects,rect(x-80.0,y-80.0,160.0,160.0),0xff7618,1.0-burst.age.to_f32()/24.0)
+    }
+    dashboard(mut scene.items,m)
+    if m.paused || m.mode == .Victory || m.mode == .Defeat {
+        let win = m.mode == .Victory
+        let header = if m.paused { "PAUSED" } else if win { "VICTORY" } else { "GAME OVER" }
+        let action = if m.paused { "ESC / RESUME     N / NEW GAME" } else if win { "ENTER / NEW GAME" }
+            else if ironcomet.game.saved(m) { "ENTER / RETRY ANVIL     N / NEW GAME" } else { "ENTER / RETRY" }
+        let color: u32 = if win || m.paused { 0x62efff } else { 0xff7455 }
+        block(mut scene.items,.Hud,rect(0.0,70.0,1280.0,578.0),0x080f22,0.46)
+        block(mut scene.items,.Hud,rect(208.0,211.0,864.0,290.0),0x070e21,0.95)
+        block(mut scene.items,.Hud,rect(208.0,211.0,864.0,4.0),color,1.0)
+        centered(mut scene.items,header,257.0,11.0,color)
+        centered(mut scene.items,"SCORE  ${m.world.score}",365.0,3.0,0xffebbe)
+        centered(mut scene.items,action,437.0,3.0,0xe6f3ff)
+    }
+    move scene
+}

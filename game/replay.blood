@@ -58,7 +58,7 @@ priv fn simulation_test(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.sys.
             ticks += 1
             if capture && (ticks==10 || ticks==148 || ticks==218 || ticks==290 || ticks==360) {
                 let scene = render.gameplay(state,1.0)
-                vk.render_offscreen(vk.extensions()?,vk.layers()?,scene,"artifacts/sim-$ticks.tga",ticks,1280,720,false)?
+                vk.render_offscreen("data",vk.extensions()?,vk.layers()?,scene,"artifacts/sim-$ticks.tga",ticks,1280,720,false)?
             }
             let hash = game.checksum(state)
             trace.update("$hash\n")

@@ -1,0 +1,75 @@
+namespace ironcomet.game
+
+test "replay snapshots replace held keys and reject invalid rows" {
+    let changes = replay("keys","# launch\n0 enter\n1 z up\n3 -")?
+    assert changes.len()==3 && changes[0].keys.enter
+    assert changes[1].keys.pilot.up && changes[1].keys.pilot.fire && !changes[1].keys.enter
+    assert !changes[2].keys.pilot.fire
+    for row in ["0 z","1 start","2 - z","-1 esc","4"] {
+        assert (try replay("keys","0 enter\n$row")).is_err()
+    }
+}
+
+test "Anvil can only follow a cleared approach as the final event" {
+    let row = "0 gunner 1536 120 3"
+    assert (try parse_level("gate","$row\n560 boss anvil - -")).is_ok()
+    assert (try parse_level("gate","$row\n559 boss anvil - -")).is_err()
+    assert (try parse_level("gate","$row\n600 boss unknown - -")).is_err()
+    assert (try parse_level("gate","$row\n600 boss anvil - -\n700 energy 120 300 1")).is_err()
+    assert (try parse_level("gate","0 boss anvil - -\n$row")).is_err()
+}
+
+test "holding pause freezes world timers and consumes sound only once" {
+    let m = title(57)
+    let level = parse_level("pause","0 scout 1200 348 1")?
+    update(mut m,level,Keys { pilot:Input { fire:true } })
+    assert m.mode == .Title
+    update(mut m,level,Keys { enter:true })
+    update(mut m,level,Keys { pilot:Input { fire:true } })
+    assert m.world.sounds.len()==1
+    update(mut m,level,Keys { escape:true })
+    let frozen = checksum(m.world)
+    for _ in 0..8 { update(mut m,level,Keys { escape:true,pilot:Input { up:true } }) }
+    assert m.paused && checksum(m.world)==frozen && m.world.sounds.is_empty()
+    update(mut m,level,Keys {})
+    update(mut m,level,Keys { escape:true })
+    assert !m.paused && m.world.tick==1
+    update(mut m,level,Keys {})
+    assert m.world.tick==2
+}
+
+test "armor stops high shots, core crossing triggers overdrive, rail locks for a second" {
+    let s = start(1)
+    let boss = Anvil { age:100,x:918,hp:ARMOR/2+1 }
+    launch(mut s.shots,.Laser,860,235,128,0)
+    showdown(mut s,mut boss,Input {})
+    assert !boss.overdrive && s.shots.is_empty()
+    launch(mut s.shots,.Laser,860,348,128,0)
+    showdown(mut s,mut boss,Input {})
+    assert boss.overdrive && boss.age==0 && s.sounds[0].cue == .Breach
+    boss.age = 89
+    s.sounds.clear()
+    showdown(mut s,mut boss,Input {})
+    assert charging(boss) && boss.target==348 && s.sounds[0].cue == .Lock
+    for _ in 0..59 { showdown(mut s,mut boss,Input {}) }
+    assert charging(boss) && s.pilot.lives==3
+    showdown(mut s,mut boss,Input {})
+    assert firing(boss) && s.pilot.lives==2
+    for _ in 0..24 { showdown(mut s,mut boss,Input {}) }
+    assert !firing(boss) && !charging(boss)
+}
+
+test "victory enters a fresh first wave, not a restored checkpoint" {
+    let level = parse_level("win","0 energy 160 348 1\n320 boss anvil - -")?
+    let m = title(25)
+    update(mut m,level,Keys { enter:true })
+    let initial = checksum(m.world)
+    for _ in 0..320 { update(mut m,level,Keys {}) }
+    assert saved(m) && m.mode == .Boss && m.world.pilot.energy==1
+    m.boss = Anvil { hp:1,x:918,overdrive:true }
+    launch(mut m.world.shots,.Cannon,910,348,24,0)
+    update(mut m,level,Keys {})
+    assert m.mode == .Victory && m.world.score==10000 && m.world.sounds[0].cue == .Clear
+    update(mut m,level,Keys { enter:true })
+    assert m.mode == .Flight && !saved(m) && initial==checksum(m.world)
+}

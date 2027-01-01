@@ -18,7 +18,7 @@ priv fn glow(mut items: Vec<Quad>, layer: Layer, dest: Box2, rgb: u32, alpha: f3
     items.push(Quad { layer, dest, rgb, alpha, tile: GLOW, blend: .Add })
 }
 
-priv fn backdrop(mut items: Vec<Quad>, tick: u64) {
+priv fn backdrop(mut items: Vec<Quad>, tick: u64, foundry: bool) {
     items.push(Quad { layer: .Sky, tile: Tile { x:180,y:129,w:1,h:120 }, dest: rect(0.0,0.0,1280.0,720.0) })
     for i in 0..185 {
         let x = ((i*337 + 1280 - (tick*(1+i%3)/3)%1280)%1280).to_f32()
@@ -28,10 +28,11 @@ priv fn backdrop(mut items: Vec<Quad>, tick: u64) {
             items.push(Quad { layer:.Sky, tile:Tile { x:200,y:1,w:7,h:7 }, dest:rect(x,y,7.0,7.0) })
         } else { block(mut items,.Sky,rect(x,y,size,size),0xffdeec,0.65) }
     }
-    let px = 584.0 - (tick/5%1900).to_f32()
+    let px = if foundry { 1280.0 - ((696+tick/10)%1850).to_f32() } else { 584.0-(tick/5%1900).to_f32() }
     glow(mut items,.Sky,rect(px-210.0,-88.0,900.0,900.0),0xe33760,0.88)
     items.push(Quad { layer:.Sky, tile:Tile { x:1,y:1,w:126,h:126 }, dest:rect(px,122.0,504.0,504.0) })
     glow(mut items,.Sky,rect(0.0,444.0,1500.0,190.0),0xff6677,0.68)
+    if foundry { orbital(mut items,tick) }
     for row in 0..2 {
         for i in 0..5 {
             let x = i.to_f32()*378.0 - ((tick*(1+row))%378).to_f32()
@@ -71,7 +72,7 @@ pub fn demo(tick: u64, fraction: f32) -> Scene {
     let items: Vec<Quad> = []
     // Deliberately append the HUD first. Layer order still places it on top.
     hud(mut items)
-    backdrop(mut items,tick)
+    backdrop(mut items,tick,false)
     let time = interpolate(tick.to_f32(),(tick+1).to_f32(),fraction)
     let y = std.f32.round(325.0+34.0*std.f32.sin(time*0.08))
     let flame = animation(tick,[4,3,5]).to_u32()

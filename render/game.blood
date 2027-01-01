@@ -51,28 +51,47 @@ priv fn player(mut items: Vec<Quad>, s: ironcomet.game.State, fraction: f32) {
 }
 
 pub fn gameplay(s: ironcomet.game.State, fraction: f32) -> Scene {
+    battlefield(s,fraction,false)
+}
+
+priv fn battlefield(s: ironcomet.game.State, fraction: f32, foundry: bool) -> Scene {
     let items: Vec<Quad> = []
-    backdrop(mut items,s.scroll/5)
+    backdrop(mut items,s.scroll/5,foundry)
     for o in s.objects {
         let x = o.pos.x.to_f32()
         let y = o.pos.y.to_f32()
         if o.kind == .Bulkhead {
             let h = o.amount.to_f32()
-            items.push(Quad { layer:.Obstacles,tile:Tile { x:1,y:193,w:48,h:48 },dest:rect(x-24.0,y-h/2.0,48.0,h) })
+            let top = y-h/2.0
+            let rows = (o.amount+63)/64
+            for row in 0..rows.to_u64() {
+                let pitch = h/rows.to_f32()
+                items.push(Quad { layer:.Obstacles,tile:Tile { x:108,y:258,w:24,h:32 },
+                    dest:rect(x-24.0,top+pitch*row.to_f32(),48.0,pitch) })
+            }
+            block(mut items,.Obstacles,rect(x-24.0,top,48.0,3.0),0xffac55,1.0)
+            block(mut items,.Obstacles,rect(x-24.0,top+h-3.0,48.0,3.0),0xffac55,1.0)
             block(mut items,.Obstacles,rect(x-24.0,y-h/2.0,4.0,h),0xff5142,1.0)
         } else {
             glow(mut items,.Effects,rect(x-45.0,y-45.0,90.0,90.0),0xffbc19,0.95)
-            block(mut items,.Bullets,rect(x-12.0,y-12.0,24.0,24.0),0xffcd57,1.0)
-            block(mut items,.Bullets,rect(x-9.0,y-9.0,18.0,18.0),0x402452,1.0)
-            block(mut items,.Bullets,rect(x-6.0,y-2.0,12.0,4.0),0xffdd64,1.0)
-            block(mut items,.Bullets,rect(x-2.0,y-6.0,4.0,12.0),0xffdd64,1.0)
+            items.push(Quad { layer:.Bullets,tile:Tile { x:36,y:258,w:16,h:16 },dest:rect(x-16.0,y-16.0,32.0,32.0) })
+            for i in 0..o.amount.to_u64() {
+                block(mut items,.Bullets,rect(x-o.amount.to_f32()*4.0+1.0+i.to_f32()*8.0,y+19.0,6.0,4.0),0xffef89,1.0)
+            }
         }
     }
     for e in s.enemies {
         let x = interpolate(e.previous.x.to_f32(),e.pos.x.to_f32(),fraction)
         let y = interpolate(e.previous.y.to_f32(),e.pos.y.to_f32(),fraction)
-        let tint: u32 = if e.kind == .Gunner { 0xffffff } else { 0x98caff }
-        items.push(Quad { layer:.Ships,tile:DRONE,dest:rect(x-24.0,y-16.0,48.0,32.0),rgb:tint })
+        if e.kind == .Gunner {
+            items.push(Quad { layer:.Ships,tile:Tile { x:1,y:258,w:30,h:20 },dest:rect(x-30.0,y-20.0,60.0,40.0) })
+            if e.reload<20 {
+                glow(mut items,.Effects,rect(x-60.0,y-36.0,72.0,72.0),0xff3726,1.0)
+                block(mut items,.Bullets,rect(x-34.0,y-3.0,8.0,6.0),0xfff4a8,1.0)
+            }
+        } else {
+            items.push(Quad { layer:.Ships,tile:DRONE,dest:rect(x-24.0,y-16.0,48.0,32.0),rgb:0x98caff })
+        }
     }
     player(mut items,s,fraction)
     for b in s.shots {
@@ -81,11 +100,14 @@ pub fn gameplay(s: ironcomet.game.State, fraction: f32) -> Scene {
         let color: u32 = match b.weapon {
             .Hostile => 0xff3656, .Missile => 0xffaf30, .Satellite => 0x7fff83, _ => 0x13eaff,
         }
-        let w: f32 = if b.weapon == .Laser { 100.0 } else { 14.0 }
-        let h: f32 = if b.weapon == .Hostile { 12.0 } else { 6.0 }
+        let w: f32 = if b.weapon == .Laser { 100.0 } else if b.weapon == .Missile { 32.0 } else { 20.0 }
         glow(mut items,.Effects,rect(x-w-28.0,y-22.0,w+56.0,44.0),color,0.8)
-        block(mut items,.Bullets,rect(x-w+6.0,y-h/2.0,w,h),color,1.0)
-        block(mut items,.Bullets,rect(x-4.0,y-2.0,8.0,4.0),0xfffada,1.0)
+        match b.weapon {
+            .Hostile => items.push(Quad { layer:.Bullets,tile:Tile { x:56,y:258,w:10,h:8 },dest:rect(x-10.0,y-8.0,20.0,16.0) }),
+            .Missile => items.push(Quad { layer:.Bullets,tile:Tile { x:70,y:258,w:16,h:6 },dest:rect(x-24.0,y-6.0,32.0,12.0) }),
+            .Satellite => block(mut items,.Bullets,rect(x-12.0,y-3.0,16.0,6.0),color,1.0),
+            _ => items.push(Quad { layer:.Bullets,tile:Tile { x:90,y:258,w:12,h:4 },dest:rect(x-w+4.0,y-4.0,w,8.0) }),
+        }
     }
     meter(mut items,s)
     let x = s.pilot.pos.x.to_f32()-48.0

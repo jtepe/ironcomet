@@ -1,0 +1,125 @@
+# 01 / Arrival. Clear water, then an escort column and a supply chain.
+60 energy 1280 348 1
+180 scout 1320 288 3
+360 energy 1280 348 2
+426 scout 1320 124 3
+492 scout 1320 460 3
+620 scout 1320 230 5
+690 energy 1280 348 3
+800 scout 1320 288 3
+842 scout 1320 288 3
+990 energy 1280 348 4
+1080 bulkhead 1304 147 150
+1080 bulkhead 1304 549 150
+1170 scout 1320 170 6
+1270 energy 1280 348 5
+1380 gunner 1320 348 1
+1540 scout 1320 228 5
+1620 scout 1320 228 5
+1720 bulkhead 1304 516 216
+
+# 02 / Counterweights. First high and low locks.
+1860 scout 1320 156 4
+1940 bulkhead 1304 455 338
+2000 energy 1280 216 4
+2100 gunner 1320 216 2
+2220 scout 1320 276 4
+2360 bulkhead 1304 244 344
+2420 energy 1280 480 2
+2510 gunner 1320 480 2
+2680 scout 1320 112 8
+2740 scout 1320 112 8
+2820 bulkhead 1304 172 200
+2820 bulkhead 1304 524 200
+2900 energy 1280 348 2
+2990 gunner 1320 288 3
+3150 scout 1320 224 5
+3280 bulkhead 1304 348 120
+3360 scout 1320 468 2
+3450 gunner 1320 468 2
+3530 energy 1280 468 4
+
+# 03 / Crane forest. Thread the alternating pylons.
+3650 bulkhead 1304 222 300
+3740 scout 1320 404 4
+3830 bulkhead 1304 474 300
+3920 scout 1320 114 4
+4010 bulkhead 1304 222 300
+4100 energy 1280 468 3
+4190 bulkhead 1304 474 300
+4260 gunner 1320 228 3
+4430 scout 1320 168 7
+4500 scout 1320 168 7
+4620 bulkhead 1304 176 208
+4620 bulkhead 1304 520 208
+4720 gunner 1320 174 2
+4720 gunner 1320 462 2
+4800 energy 1280 348 1
+4980 scout 1320 228 5
+5070 gunner 1320 288 3
+5200 bulkhead 1304 444 360
+5320 energy 1280 192 4
+
+# 04 / Drydock. Paired escorts and split gates.
+5400 gunner 1320 132 3
+5490 scout 1320 312 5
+5620 bulkhead 1304 336 170
+5700 gunner 1320 420 3
+5810 bulkhead 1304 255 366
+5880 energy 1280 510 5
+5960 scout 1320 408 3
+6050 gunner 1320 288 4
+6210 bulkhead 1304 470 308
+6280 bulkhead 1304 470 308
+6340 scout 1320 160 6
+6450 gunner 1320 168 3
+6580 energy 1280 228 4
+6660 bulkhead 1304 188 232
+6660 bulkhead 1304 550 148
+6760 gunner 1320 350 3
+6870 scout 1320 170 7
+6960 scout 1320 170 7
+7090 bulkhead 1304 243 342
+
+# 05 / Slag run. Fast slalom with staggered return fire.
+7200 gunner 1320 468 2
+7280 energy 1280 480 4
+7370 bulkhead 1304 468 312
+7440 scout 1320 136 4
+7500 bulkhead 1304 228 312
+7600 gunner 1320 408 3
+7660 bulkhead 1304 468 312
+7790 bulkhead 1304 228 312
+7870 energy 1280 480 2
+8010 gunner 1320 168 3
+8010 gunner 1320 408 3
+8190 bulkhead 1304 176 208
+8190 bulkhead 1304 520 208
+8240 scout 1320 228 5
+8320 scout 1320 168 7
+8460 gunner 1320 288 3
+8570 energy 1280 348 2
+8640 bulkhead 1304 348 192
+8720 scout 1320 160 3
+8830 gunner 1320 160 3
+8980 bulkhead 1304 460 328
+
+# 06 / Last press. Crush gates, defense wings, then a final repair cell.
+9040 energy 1280 204 4
+9130 bulkhead 1304 230 316
+9220 gunner 1320 408 3
+9280 bulkhead 1304 454 340
+9360 scout 1320 132 8
+9430 bulkhead 1304 242 340
+9520 gunner 1320 468 2
+9600 bulkhead 1304 452 344
+9700 energy 1280 216 3
+9790 gunner 1320 168 4
+9870 bulkhead 1304 188 232
+9870 bulkhead 1304 508 232
+9980 scout 1320 168 7
+10060 gunner 1320 228 5
+10150 scout 1320 228 5
+10230 scout 1320 168 7
+10400 energy 1280 348 4
+10800 boss anvil - -

@@ -4,7 +4,7 @@ namespace ironcomet.game
 pub enum Kind { Scout, Gunner, Energy, Bulkhead }
 @derive(Copy, Show)
 pub struct Event { tick: u64, kind: Kind, x: i32, y: i32, amount: i32 }
-pub struct Level { priv events: Vec<Event> }
+pub struct Level { priv events: Vec<Event>, boss_tick: u64 = 0 }
 @derive(Show)
 pub struct LevelError { file: str, line: u64, reason: str }
 
@@ -22,6 +22,8 @@ priv fn integer(file: str, line: u64, value: str) -> i32 fails { LevelError } {
 // to the built-in archetypes; their final parameter is checked per archetype.
 pub fn parse_level(file: str, source: str) -> Level fails { LevelError } {
     let events: Vec<Event> = []
+    let clear_at: u64 = 0
+    let boss_tick: u64 = 0
     let previous: u64 = 0
     let line: u64 = 0
     for raw in source.lines() {
@@ -31,10 +33,18 @@ pub fn parse_level(file: str, source: str) -> Level fails { LevelError } {
         if row.len() > 256 || events.len() >= 4096 { fail invalid(file,line,"level limit exceeded") }
         let fields = std.text.split_whitespace(row)
         if fields.len() != 5 { fail invalid(file,line,"expected: tick archetype x y amount") }
+        if boss_tick>0 { fail invalid(file,line,"boss must be last") }
         let time = integer(file,line,fields[0])?
         if time < 0 || time > 1000000 { fail invalid(file,line,"tick outside 0..1000000") }
         let tick = time.to_u64()
         if tick < previous { fail invalid(file,line,"ticks must be nondecreasing") }
+        if fields[1]=="boss" {
+            if events.is_empty() || fields[2]!="anvil" || fields[3]!="-" || fields[4]!="-" || tick<clear_at {
+                fail invalid(file,line,"expected boss anvil - - after a clear approach")
+            }
+            boss_tick = tick
+            continue
+        }
         previous = tick
         let kind: Kind = match fields[1] {
             "scout" => .Scout, "gunner" => .Gunner, "energy" => .Energy, "bulkhead" => .Bulkhead,
@@ -59,10 +69,13 @@ pub fn parse_level(file: str, source: str) -> Level fails { LevelError } {
                 }
             },
         }
+        // Allow the slowest possible formation and its final shot to exit.
+        let duration: u64 = match kind { .Gunner => 560, .Scout => 330, _ => 320 }
+        clear_at = std.num.max(clear_at,tick+duration)
         events.push(Event { tick,kind,x,y,amount })
     }
     if events.is_empty() { fail invalid(file,1,"empty level") }
-    Level { events }
+    Level { events,boss_tick }
 }
 
 pub fn load_level(file: str) -> Level needs { std.sys.Fs } fails { LevelError, std.sys.IoError } {

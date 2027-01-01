@@ -1,0 +1,94 @@
+# Docking, five purchases and the first pause.
+0 enter
+1 z
+285 z x
+286 z
+585 z x
+586 z
+915 z x
+916 z
+1215 z x
+1216 z
+1495 z x
+1496 z
+1600 esc
+1601 -
+1630 esc
+1631 z
+# High and low locks
+2090 up z
+2112 z
+2260 z x
+2261 z
+2480 down z
+2524 z
+2890 up z
+2912 z
+3170 z x
+3171 z
+3420 down z
+3440 z
+3800 z x
+3801 z
+# Crane forest
+3980 up z
+4020 z
+4160 down z
+4200 z
+4340 up z
+4380 z
+4650 down z
+4670 z
+5080 z x
+5081 z
+5360 up z
+5386 z
+5600 z x
+5601 z
+# Drydock
+5920 down z
+5973 z
+6340 up z
+6387 z
+6840 down z
+6860 z
+7220 down z
+7242 z
+# Slag run
+7510 up z
+7554 z
+7640 down z
+7684 z
+7800 up z
+7844 z
+7950 down z
+7994 z
+8210 up z
+8232 z
+8700 up z
+8724 z
+# Last press
+9310 z x
+9311 z
+9315 down z
+9359 z
+9450 up z
+9494 z
+9610 down z
+9654 z
+9780 up z
+9822 z
+10030 down z
+10052 z
+10690 z x
+10691 z
+11320 down z
+11332 z
+11405 up z
+11429 z
+11540 down z
+11564 z
+11620 up z
+11644 z
+11750 down z
+11774 z

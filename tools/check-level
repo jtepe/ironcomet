@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tools/build-soundtrack
+tools/check-simulation
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+repo=$PWD
+out=$repo/artifacts/mission
+mkdir -p "$out" "$tmp/launch" "$tmp/Iron Comet"
+cp -R data ironcomet "$tmp/Iron Comet/"
+awk '$1+0<11300' tests/victory.replay >"$tmp/arena.replay"
+cat tests/arena.tail >>"$tmp/arena.replay"
+
+# Simulation-only must not even try to load a driver, atlas or audio bank.
+mkdir "$tmp/level-only"
+cp data/foundry.level "$tmp/level-only/"
+tools/lavapipe env VK_DRIVER_FILES="$tmp/absent.json" ./ironcomet --headless \
+    --asset-root "$tmp/level-only" --replay tests/victory.replay --frames 11800 --seed 9427 >"$tmp/dry"
+for args in '--frames 0' '--frames 2 --capture-ticks 3' '--seed nope --frames 2' '--frames 2 --frames 3'; do
+    if tools/lavapipe ./ironcomet --headless --replay tests/victory.replay $args >"$tmp/error" 2>&1; then
+        echo "accepted bad options: $args" >&2; exit 1
+    fi
+done
+
+cd "$tmp/launch"
+capture() {
+    local log=$1 replay=$2 frames=$3 ticks=$4
+    shift 4
+    if ! VK_LAYER_VALIDATE_SYNC=1 timeout 90s "$repo/tools/lavapipe" "$tmp/Iron Comet/ironcomet" \
+        --headless --asset-root "$tmp/Iron Comet/data" --replay "$replay" --seed 9427 \
+        --frames "$frames" --capture-dir "$out" --capture-ticks "$ticks" "$@" >"$tmp/$log" 2>&1 ||
+        grep -Eqi 'Vulkan debug:|VUID-|Validation (Error|Warning)|SYNC-HAZARD|ERROR:' "$tmp/$log"; then
+        cat "$tmp/$log" >&2; exit 1
+    fi
+    local count=${ticks//[^,]/}
+    [[ $(grep -c '^Validation: true, debug utils: true' "$tmp/$log") == $((${#count}+1)) ]]
+    grep '^Saved ' "$tmp/$log"
+}
+capture win "$repo/tests/victory.replay" 11800 0,250,1587,1610,2040,4050,6270,7580,10166,10832,11070,11340,11388,11700 --wav "$out/full.wav"
+grep -E '^(event|frame) ' "$tmp/win" >"$tmp/wet"
+cmp "$tmp/dry" "$tmp/wet"
+capture defeat "$repo/tests/defeat.replay" 1300 1040,1300
+capture retry "$tmp/arena.replay" 14250 11590,11601,12801,14250
+# Compare both saved state and rendered outcomes, including a populated first wave.
+cmp "$out/frame-250.tga" "$out/frame-1300.tga"
+cmp "$out/frame-250.tga" "$out/frame-14250.tga"
+cmp "$out/frame-10832.tga" "$out/frame-11601.tga"
+cmp "$out/frame-10832.tga" "$out/frame-12801.tga"
+cd "$repo"
+python3 -B tools/verify-level.py "$tmp" "$out"

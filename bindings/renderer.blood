@@ -30,15 +30,15 @@ priv fn load_atlas(ctx: Context, path: str, width: u32, height: u32) -> Texture 
     open_texture(ctx,bitmap)?
 }
 
-priv fn open_renderer(ctx: Context) -> Renderer needs { std.sys.Fs, Storage, Graphics, Gpu, Discovery, std.Unsafe } fails { LoaderError, std.sys.IoError } {
+priv fn open_renderer(ctx: Context, root: str) -> Renderer needs { std.sys.Fs, Storage, Graphics, Gpu, Discovery, std.Unsafe } fails { LoaderError, std.sys.IoError } {
     let device = ctx.device
     let base = Discovery.allocate(SCRATCH_BYTES)
     if base == 0 { fail LoaderError.AllocationFailed }
     let arena = Scratch { base }
     defer release_scratch(move arena)
-    let art = load_atlas(ctx,"data/orbit.qoi",256,256)?
+    let art = load_atlas(ctx,"$root/orbit.qoi",512,512)?
     errdefer close_texture(ctx,move art)
-    let font = load_atlas(ctx,"data/type.qoi",128,32)?
+    let font = load_atlas(ctx,"$root/type.qoi",128,32)?
     errdefer close_texture(ctx,move font)
     let instances = mapped_buffer(ctx,CAPACITY*std.mem.size_of<ironcomet.render.InstanceData>(),128)?
     errdefer close_buffer(ctx,move instances)
@@ -61,9 +61,9 @@ priv fn open_renderer(ctx: Context) -> Renderer needs { std.sys.Fs, Storage, Gra
     let layout: u64 = 0
     check("quad layout",Graphics.create_pipeline_layout(device,info,0,mut layout))?
     errdefer Graphics.destroy_pipeline_layout(device,layout,0)
-    let over = capture_pipeline("quad",false,device,layout,pass,mut arena)?
+    let over = capture_pipeline(root,"quad",false,device,layout,pass,mut arena)?
     errdefer Graphics.destroy_pipeline(device,over,0)
-    let add = capture_pipeline("quad",true,device,layout,pass,mut arena)?
+    let add = capture_pipeline(root,"quad",true,device,layout,pass,mut arena)?
     Renderer { art,font,instances,target,image_view,pass,framebuffer,layout,over,add }
 }
 

@@ -1,0 +1,104 @@
+namespace ironcomet
+
+priv struct Options {
+    root: str = "data", file: str = "", wav: str = "", dir: str = "",
+    seed: u64 = 9427, frames: u64 = 0, captures: Vec<u64>
+}
+
+priv fn unsigned(value: str) -> u64 fails { vk.LoaderError } {
+    std.num.parse_u64(value) catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail .InvalidArguments("expected unsigned integer: $value"),
+    }
+}
+
+priv fn options(args: [str]) -> Options fails { vk.LoaderError } {
+    let opt = Options { captures:[] }
+    let seen: std.Set<str> = std.Set.new()
+    let i: u64 = 1
+    while i<args.len() {
+        let key = args[i]
+        if i+1>=args.len() || !seen.insert(key.clone()) || args[i+1].is_empty() { fail .InvalidArguments("missing value or duplicate: $key") }
+        let value = args[i+1]
+        match key {
+            "--asset-root" => opt.root = value.clone(),
+            "--replay" => opt.file = value.clone(),
+            "--frames" => opt.frames = unsigned(value)?,
+            "--seed" => opt.seed = unsigned(value)?,
+            "--wav" => opt.wav = value.clone(),
+            "--capture-dir" => opt.dir = value.clone(),
+            "--capture-ticks" => {
+                for tick in value.split(",") {
+                    let n = unsigned(tick)?
+                    if opt.captures.len()>=128 || (!opt.captures.is_empty() && n<=opt.captures[opt.captures.len()-1]) {
+                        fail .InvalidArguments("expected at most 128 increasing capture ticks")
+                    }
+                    opt.captures.push(n)
+                }
+            },
+            _ => fail .InvalidArguments("unknown option: $key"),
+        }
+        i += 2
+    }
+    if opt.frames==0 || opt.frames>36000 || opt.file.is_empty() {
+        fail .InvalidArguments("--headless --replay FILE --frames 1..36000 [--seed N] [--asset-root data] [--wav FILE] [--capture-dir DIR [--capture-ticks 0,1,...]]")
+    }
+    if opt.captures.is_empty() && !opt.dir.is_empty() { opt.captures.push(opt.frames) }
+    for tick in opt.captures {
+        if opt.dir.is_empty() || tick>opt.frames { fail .InvalidArguments("capture needs --capture-dir and tick within run") }
+    }
+    move opt
+}
+
+priv fn status(m: game.Mission, frame: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let s = m.world
+    let p = s.pilot
+    std.sys.Stdio.write_out("frame $frame ${m.mode} paused=${m.paused} saved=${game.saved(m)} tick=${s.tick} score=${s.score} lives=${p.lives} y=${p.pos.y} hp=${m.boss.hp} overdrive=${m.boss.overdrive} checksum=${game.checksum(s)}\n")?
+}
+
+priv fn headless(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.Unsafe, vk.Loader, vk.Discovery, vk.Gpu, vk.Storage, vk.Graphics } fails { game.LevelError, std.sys.IoError, audio.Error, vk.LoaderError } {
+    let opt = options(args)?
+    let level = game.load_level("${opt.root}/foundry.level")?
+    if level.boss_tick==0 { fail vk.LoaderError.InvalidArguments("missing final boss in foundry.level") }
+    let bytes = std.sys.Fs.read_regular_bounded(opt.file,262144)?
+    let source = bytes.to_str() catch { std.Malformed { .. } => fail vk.LoaderError.InvalidArguments("invalid replay UTF-8: ${opt.file}"), }
+    let changes = game.replay(opt.file,source)?
+    let m = game.title(opt.seed)
+    let keys = game.Keys {}
+    let cursor: u64 = 0
+    let mixer = audio.Mixer.new()
+    let samples: Vec<i16> = []
+    if !opt.wav.is_empty() {
+        mixer = audio.soundtrack(opt.root)?
+        samples = Vec.filled(opt.frames*audio.TICK_FRAMES*2,0)
+    }
+    if !opt.dir.is_empty() { std.sys.Fs.make_dir_all(opt.dir)? }
+    for frame in 0..=opt.frames {
+        if opt.captures.contains(frame) {
+            let scene = render.mission(m,1.0)
+            vk.render_offscreen(opt.root,vk.extensions()?,vk.layers()?,scene,"${opt.dir}/frame-$frame.tga",frame,1280,720,false)?
+        }
+        if frame==opt.frames { break }
+        if cursor<changes.len() && changes[cursor].tick==frame {
+            keys = changes[cursor].keys
+            cursor += 1
+        }
+        let old = m.mode
+        let paused = m.paused
+        let phase = m.boss.overdrive
+        game.update(mut m,level,keys)
+        for sound in m.world.sounds {
+            std.sys.Stdio.write_out("event $frame ${sound.cue} x=${sound.x} y=${m.world.pilot.pos.y}\n")?
+        }
+        if !opt.wav.is_empty() && !m.paused {
+            if old!=m.mode && (m.mode == .Flight || m.mode == .Boss) { mixer.stop(.Effect) }
+            audio.trigger(mut mixer,m.world.sounds)?
+            let at = frame*audio.TICK_FRAMES*2
+            let block = samples.items.slice_mut(at,at+audio.TICK_FRAMES*2)
+            mixer.mix(mut block)?
+        }
+        if old!=m.mode || paused!=m.paused || phase!=m.boss.overdrive || (frame+1)%600==0 || frame+1==opt.frames {
+            status(m,frame+1)?
+        }
+    }
+    if !opt.wav.is_empty() { std.sys.Fs.write(opt.wav,audio.encode_wav(samples,.Music)?)? }
+}

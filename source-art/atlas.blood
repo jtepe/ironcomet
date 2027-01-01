@@ -159,10 +159,13 @@ priv fn industry(mut s: Sheet) {
 }
 
 pub fn main() needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
-    let s = Sheet { width: 256, height: 256, data: Vec.filled(65536,0) }
+    let s = Sheet { width: 512, height: 512, data: Vec.filled(262144,0) }
     sky(mut s)
     ships(mut s)
     industry(mut s)
+    anvil(mut s)
+    refinery(mut s)
+    payload(mut s)
     save(s,"data/orbit.qoi")?
     let font = Sheet { width: 128, height: 32, data: Vec.filled(4096,0) }
     let lines = std.sys.Fs.read_text("source-art/glyphs.txt")?

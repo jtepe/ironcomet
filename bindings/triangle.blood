@@ -54,10 +54,10 @@ priv fn color_pass(device: u64, mut arena: Scratch) -> u64 needs { Graphics, std
     handle
 }
 
-priv fn capture_pipeline(name_base: str, additive: bool, device: u64, layout: u64, render_pass: u64, mut arena: Scratch) -> u64 needs { Graphics, Discovery, std.Unsafe, std.sys.Fs } fails { LoaderError, std.sys.IoError } {
-    let vertex = shader(device, "data/shaders/$name_base.vert.spv")?
+priv fn capture_pipeline(root: str, name_base: str, additive: bool, device: u64, layout: u64, render_pass: u64, mut arena: Scratch) -> u64 needs { Graphics, Discovery, std.Unsafe, std.sys.Fs } fails { LoaderError, std.sys.IoError } {
+    let vertex = shader(device, "$root/shaders/$name_base.vert.spv")?
     defer Graphics.destroy_shader_module(device, vertex, 0)
-    let fragment = shader(device, "data/shaders/$name_base.frag.spv")?
+    let fragment = shader(device, "$root/shaders/$name_base.frag.spv")?
     defer Graphics.destroy_shader_module(device, fragment, 0)
     let name = std.ffi.CStr.as_ptr(c"main")
     let stages = pin(mut arena, [StageInfo { stage: 1, module: vertex, name }, StageInfo { stage: 16, module: fragment, name }])?
@@ -109,7 +109,7 @@ priv fn draw_capture(ctx: Context, target: Image, staging: MappedBuffer, texture
     check("vkCreatePipelineLayout", Graphics.create_pipeline_layout(device, layout_info, 0, mut layout))?
     defer Graphics.destroy_pipeline_layout(device, layout, 0)
     let shader_name = if texture.is_some() { "sprite" } else { "triangle" }
-    let pipeline = capture_pipeline(shader_name, false, device, layout, render_pass, mut arena)?
+    let pipeline = capture_pipeline("data",shader_name, false, device, layout, render_pass, mut arena)?
     defer Graphics.destroy_pipeline(device, pipeline, 0)
 
     let area = Rect { width: WIDTH, height: HEIGHT }

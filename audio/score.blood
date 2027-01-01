@@ -1,0 +1,27 @@
+namespace ironcomet.audio
+
+pub const EFFECTS: [str;12] = ["pulse","spit","shred","charge","upgrade","deflect","wreck","launch","alarm","ray","rupture","clear"]
+priv fn index(cue: ironcomet.game.Cue) -> u64 {
+    match cue {
+        .Fire => 0, .EnemyFire => 1, .Kill => 2, .Pickup => 3, .Upgrade => 4, .Absorb => 5,
+        .Death => 6, .Respawn => 7, .Lock => 8, .Beam => 9, .Breach => 10, .Clear => 11,
+    }
+}
+
+pub fn soundtrack(root: str) -> Mixer needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let mixer = Mixer.new()
+    for name in EFFECTS { let _ = mixer.load("$root/audio/$name.wav",.Effect)? }
+    let music = mixer.load("$root/audio/induction.wav",.Music)?
+    let _ = mixer.play(music,Playback { looping:true })?
+    move mixer
+}
+
+pub fn trigger(mut mixer: Mixer, events: [ironcomet.game.Sound]) fails { Error } {
+    for event in events {
+        let slot = index(event.cue)
+        let pan = std.num.clamp(event.x.to_f32()/800.0-0.8,-0.8,0.8)
+        let gain: f32 = if slot<2 { 0.16 } else if slot==2 { 0.35 } else { 0.72 }
+        let priority: u8 = if slot<2 { 0 } else if slot==2 { 1 } else { 2 }
+        let _ = mixer.play(slot,Playback { gain,pan,priority })?
+    }
+}

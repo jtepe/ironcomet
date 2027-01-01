@@ -1,0 +1,83 @@
+namespace ironcomet.game
+
+@derive(Copy, Eq, Show)
+pub enum Mode { Title, Flight, Boss, Defeat, Victory }
+@derive(Copy, Show)
+pub struct Keys {
+    pilot: Input = Input {}, enter: bool = false, escape: bool = false, new_game: bool = false
+}
+@derive(Copy, Show)
+pub struct Burst { pos: Point, age: u32 = 0 }
+
+pub struct Mission {
+    mode: Mode = .Title, paused: bool = false, world: State, boss: Anvil = Anvil {},
+    bursts: Vec<Burst>, priv seed: u64, priv held: Keys = Keys {}, priv checkpoint: Option<State> = .None
+}
+
+pub fn title(seed: u64) -> Mission {
+    Mission { seed,world:start(seed),bursts:Vec.with_capacity(64) }
+}
+
+pub fn saved(m: Mission) -> bool { m.checkpoint.is_some() }
+
+// The only checkpoint boundary is the quiet tick before the entrance.
+// No boss AI, combat cues, input edges or transient effects in the snapshot.
+priv fn enter_arena(mut m: Mission) {
+    m.world.shots.clear()
+    m.world.held = false
+    m.bursts.clear()
+    m.mode = .Boss
+    let snapshot = m.world.clone()
+    snapshot.sounds.clear()
+    m.checkpoint = .Some(move snapshot)
+}
+
+pub fn update(mut m: Mission, level: Level, keys: Keys) {
+    let enter = keys.enter && !m.held.enter
+    let escape = keys.escape && !m.held.escape
+    let fresh = keys.new_game && !m.held.new_game
+    m.held = keys
+    m.world.sounds.clear()
+    if (fresh && (m.paused || m.mode == .Defeat || m.mode == .Victory)) ||
+        (enter && (m.mode == .Title || m.mode == .Victory || m.mode == .Defeat)) {
+        m.paused = false
+        m.bursts.clear()
+        m.boss = Anvil {}
+        if !fresh && m.mode == .Defeat {
+            if m.checkpoint is .Some(snapshot) {
+                m.world = snapshot.clone()
+                m.mode = .Boss
+                return
+            }
+        }
+        m.checkpoint = .None
+        m.world = start(m.seed)
+        m.mode = .Flight
+        return
+    }
+    if m.mode != .Flight && m.mode != .Boss { return }
+    if escape {
+        m.paused = !m.paused
+        return
+    }
+    if m.paused { return }
+    for burst in mut m.bursts { burst.age += 1 }
+    m.bursts.retain { burst => burst.age<24 }
+    if m.mode == .Flight {
+        flight(mut m.world,level,keys.pilot,mut m.bursts)
+    } else {
+        showdown(mut m.world,mut m.boss,keys.pilot)
+    }
+    if m.world.pilot.respawn==45 && m.bursts.len()<64 {
+        m.bursts.push(Burst { pos:m.world.pilot.pos })
+    }
+    if m.world.pilot.lives==0 {
+        m.mode = .Defeat
+    } else if m.mode == .Flight && m.world.tick==level.boss_tick {
+        enter_arena(mut m)
+    } else if m.mode == .Boss && m.boss.hp<=0 {
+        m.mode = .Victory
+        m.world.score += 10000
+        emit(mut m.world.sounds,.Clear,640)
+    }
+}
