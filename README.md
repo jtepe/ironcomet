@@ -1,5 +1,7 @@
 # Iron Comet — Orbital Foundry
 
+![Iron Comet gameplay: the fighter battles through Last Press and dodges Anvil’s beam](docs/gameplay.gif)
+
 One original horizontal arcade shooter level for Linux x86-64. Use `--play`
 for native Wayland/Vulkan and ALSA, or `--headless` for deterministic replay.
 The desktop path has passed software integration tests only. Testing on a
@@ -123,6 +125,27 @@ and windowed launches, silent mode and a process-local null ALSA default.
 The kiosk compositor sets the same size in both modes and supplies no physical
 keyboard. Listener ABI tests inject key, focus, configure and close events.
 None of these checks verifies desktop interaction, GPU pacing or audibility.
+
+## Capture gameplay GIFs
+
+Install Pillow 9.1+ for Python 3 (`sudo apt install python3-pil` on Ubuntu).
+After the [headless setup](#headless-ubuntu-setup), run:
+
+```sh
+# Rebuild the two-clip GIF at the top of this README.
+tools/build-preview
+
+# Capture a custom five-second clip.
+tools/capture-gif --replay tests/victory.replay --start 9990 \
+  --duration 5 --fps 20 --width 640 --output artifacts/last-press.gif
+```
+
+`--start` is a simulation tick (60 per second). Repeat it to join clips in
+order; `--duration` applies to each clip. Captures longer than 128 frames are
+batched automatically. Both commands build a temporary release executable,
+remove raw frames after use and only replace the GIF after encoding succeeds.
+Add `--system` to either command to use system libraries and a Vulkan driver
+instead of the local Lavapipe setup.
 
 ## Replay
 

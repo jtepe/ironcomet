@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+exec tools/capture-gif --replay tests/victory.replay --start 9990 --start 11229 \
+    --duration 3.6 --fps 20 --width 640 --output docs/gameplay.gif "$@"

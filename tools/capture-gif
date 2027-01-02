@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Build Iron Comet and capture one or more replay clips as a looping GIF."""
+import argparse
+from fractions import Fraction
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def options():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--replay', type=Path, default=ROOT / 'tests/victory.replay')
+    parser.add_argument('--start', type=int, action='append', help='first tick (repeat for multiple clips)')
+    parser.add_argument('--duration', type=Fraction, default=5, help='seconds per clip (default: 5)')
+    parser.add_argument('--fps', type=int, default=20, help='1–60 (default: 20)')
+    parser.add_argument('--width', type=int, default=640, help='output width (default: 640)')
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--system', action='store_true', help='use system libraries instead of tools/lavapipe')
+    args = parser.parse_args()
+    args.start = args.start or [0]
+    args.replay = args.replay.resolve()
+    if not args.replay.is_file():
+        parser.error(f'replay not found: {args.replay}')
+    if args.output.suffix.lower() != '.gif':
+        parser.error('--output must end in .gif')
+    if not 1 <= args.fps <= 60 or not 1 <= args.width <= 1280:
+        parser.error('expected 1–60 fps and width 1–1280')
+    if args.duration <= 0 or min(args.start) < 0 or max(args.start) + args.duration * 60 > 36000:
+        parser.error('clips must have positive duration and fit within ticks 0–36000')
+    args.count = round(args.duration * args.fps)
+    args.size = (args.width, round(args.width * 9 / 16))
+    if not args.count:
+        parser.error('clip is shorter than one frame at this frame rate')
+    # Pillow keeps the animation in memory while encoding.
+    if args.count * len(args.start) * args.width * args.size[1] > 120_000_000:
+        parser.error('animation too large; reduce the width, duration or frame rate')
+    return args
+
+
+def capture(args, tmp, Image):
+    launcher = [] if args.system else [ROOT / 'tools/lavapipe']
+    game = tmp / 'ironcomet'
+    subprocess.run([*launcher, 'blood', 'build', '--release', '-o', game], cwd=ROOT, check=True)
+    for start in args.start:
+        ticks = [start + i * 60 // args.fps for i in range(args.count)]
+        # The headless CLI accepts at most 128 increasing ticks per replay.
+        for offset in range(0, len(ticks), 128):
+            batch = ticks[offset:offset + 128]
+            subprocess.run([*launcher, game, '--headless', '--replay', args.replay,
+                            '--frames', str(max(1, batch[-1])), '--capture-dir', tmp,
+                            '--capture-ticks', ','.join(map(str, batch))],
+                           cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+            for tick in batch:
+                path = tmp / f'frame-{tick}.tga'
+                with Image.open(path) as frame:
+                    yield frame.convert('RGB').resize(args.size, Image.Resampling.BOX)
+                path.unlink()
+
+
+def main():
+    args = options()
+    try:
+        from PIL import Image
+    except ImportError:
+        sys.exit('Install Pillow 9.1 or newer (Ubuntu: sudo apt install python3-pil).')
+    with TemporaryDirectory() as tmp:
+        images = list(capture(args, Path(tmp), Image))
+
+    # A shared palette keeps colors stable across cuts and moving sprites.
+    count = min(24, len(images))
+    width, height = args.size
+    samples = Image.new('RGB', (width, height * count))
+    for i in range(count):
+        samples.paste(images[i * len(images) // count], (0, i * height))
+    palette = samples.quantize(colors=256, method=Image.Quantize.MEDIANCUT)
+    frames = [im.quantize(palette=palette, dither=Image.Dither.NONE) for im in images]
+    # GIF delays are centiseconds. Round cumulative time to avoid drift.
+    times = [round(i * 100 / args.fps) for i in range(len(frames) + 1)]
+    delays = [10 * (b - a) for a, b in zip(times, times[1:])]
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=args.output.parent) as tmp:
+        gif = Path(tmp) / 'preview.gif'
+        frames[0].save(gif, save_all=True, append_images=frames[1:], loop=0,
+                       duration=delays, optimize=False, disposal=1)
+        gif.replace(args.output)
+    print(f'Saved {args.output} ({width}x{height}, {sum(delays)/1000:g}s)')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, subprocess.CalledProcessError) as error:
+        sys.exit(str(error))
