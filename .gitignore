@@ -1,2 +1,15 @@
-ironcomet
-/artifacts/mission/
+# Compiled executables
+/ironcomet
+/ironcomet-diagnostics
+
+# Generated test and diagnostic output
+/artifacts/
+/*.tga
+/*.wav
+
+# Distribution packages
+/dist/
+
+# Python caches
+__pycache__/
+*.pyc
