@@ -1,6 +1,8 @@
 # Iron Comet — Orbital Foundry
 
-![Iron Comet gameplay: the fighter battles through Last Press and dodges Anvil’s beam](docs/gameplay.gif)
+<p align="center">
+  <img src="docs/gameplay.gif" alt="Iron Comet gameplay: the fighter battles through Last Press and dodges Anvil’s beam">
+</p>
 
 One original horizontal arcade shooter level for Linux x86-64. Use `--play`
 for native Wayland/Vulkan and ALSA, or `--headless` for deterministic replay.
