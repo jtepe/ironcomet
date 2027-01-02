@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sprite checks only. No audio hardware, physical input or desktop GPU assumed.
+# Headless platform checks. No audio hardware, physical input or desktop GPU assumed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$HOME/.local/opt/ironcomet-deps/usr

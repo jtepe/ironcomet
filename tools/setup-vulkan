@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ubuntu 26.04 amd64 Sprite only. Extract packages without running maintainer scripts.
+# Pinned for Ubuntu 26.04 amd64. Extract packages without running maintainer scripts.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 prefix=$HOME/.local/opt/ironcomet-deps

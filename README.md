@@ -8,14 +8,40 @@ output is still pending.
 
 ## Build and check
 
-Use Blood 0.0.28 and Clang. Run from this directory, not its parent.
-On the Ubuntu Sprite, `tools/setup-vulkan` installs the locked packages from
+Native builds require **Blood 0.0.28**, **Clang 16 or newer**, a system
+linker and the C development libraries. Blood uses Clang to link the game.
+Put `clang` on `PATH` or set `BLOOD_CC=/path/to/clang` for Blood commands.
+The `tools/check-bindings` script calls `clang` directly, so the full check
+suite needs it on `PATH` even if `BLOOD_CC` is set.
+
+Run commands from the repository root. With system Vulkan, Wayland client
+and ALSA development libraries, run `blood test` and
+`blood build --release -o ironcomet` directly.
+
+### Headless Ubuntu setup
+
+The headless checks use software rendering and need no desktop session or
+physical GPU. The pinned packages target Ubuntu 26.04 (amd64); other
+Ubuntu-based systems need compatible system libraries. Setup requires Bash,
+curl, dpkg, GNU coreutils, xargs and Python 3.
+
+Install Blood separately. On Ubuntu, install the native toolchain and
+check that `clang` reports version 16 or newer:
+
+```sh
+sudo apt install clang build-essential
+clang --version
+```
+
+`tools/setup-vulkan` does not install the compiler or linker. It extracts
+the packages listed in
 `tools/ubuntu-vulkan.lock` and `tools/ubuntu-desktop.lock` under
 `~/.local/opt/ironcomet-deps/`. No system packages are changed.
 `tools/lavapipe` scopes the local loader, validation layer and CPU driver to
 one test command. Don't use this launcher as a desktop default.
 
 ```sh
+tools/setup-vulkan
 tools/check-vulkan
 tools/lavapipe blood test
 blood check && blood lint
@@ -23,17 +49,15 @@ tools/lavapipe blood build --release -o ironcomet
 tools/check-platform  # includes tools/check-level and the preceding suites
 ```
 
-With system Vulkan, Wayland client and ALSA development libraries, use `blood test` and
-`blood build --release -o ironcomet` directly. The complete runtime package
-is **ironcomet + data/**, including the offline SPIR-V, QOI and WAV files.
+The complete runtime package is **ironcomet + data/**, including the offline SPIR-V, QOI and WAV files.
 Use `tools/build-atlases`, `tools/build-soundtrack` and `tools/build-shaders`
-on the Sprite to regenerate them. See [asset origins](source-art/README.md).
+after headless setup to regenerate them. See [asset origins](source-art/README.md).
 
 ## Play on Linux with Wayland
 
 Use your system's Vulkan loader and a driver that supports Wayland presentation.
-To build from source, install the Vulkan, Wayland client and ALSA development
-libraries. Run from the package directory, or supply
+To build from source, follow [Build and check](#build-and-check). The compiled
+game does not require Clang. Run from the package directory, or supply
 `--asset-root /absolute/path/to/data`.
 
 ```sh
@@ -69,19 +93,26 @@ a full playthrough with sound. `--pacing` logs monotonic intervals between
 returns from presentation, not physical scanout timestamps. Use `--frames N`
 to end after N successful frames; omit for normal play.
 
-## Optional Sprite Wayland integration test
+## Optional headless Wayland integration test
 
 The additional SHA-512 lock `tools/ubuntu-weston.lock` is for Weston 14.0.2
 and its local runtime libraries only. No X server or network port is used.
-After starting the private service, wait for its `ic-test` socket before
-running the check. Remove the service afterward.
+In one terminal, install the additional packages and start Weston:
 
 ```sh
 tools/setup-vulkan --with-weston
-sprite-env services create ironcomet-weston --cmd "$PWD/tools/test-weston"
-tools/check-platform --weston
-sprite-env services delete ironcomet-weston
+tools/test-weston
 ```
+
+Leave Weston running. In a second terminal, from the repository root,
+check for the private Wayland socket and run the suite:
+
+```sh
+test -S "$HOME/.local/opt/ironcomet-deps/runtime/ic-test" && tools/check-platform --weston
+```
+
+If the socket is not ready, check the Weston log in the first terminal and
+retry. Stop Weston with Ctrl+C when the suite finishes.
 
 This tests Wayland protocol order, presentation, scale change and swapchain
 recreation under synchronization validation, both initial fullscreen requests

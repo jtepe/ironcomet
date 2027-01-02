@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sprite-only integration test: compare discovery with the pinned Lavapipe ICD.
+# Headless integration test: compare discovery with the pinned Lavapipe ICD.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)

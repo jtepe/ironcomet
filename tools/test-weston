@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Optional, private, socket-only integration fixture; run as a Sprite service.
+# Run a headless Weston compositor in the foreground on a private socket.
 set -euo pipefail
 root=$HOME/.local/opt/ironcomet-deps/usr
 lib=$root/lib/x86_64-linux-gnu
