@@ -2,8 +2,9 @@
 
 One original horizontal arcade shooter level for Linux x86-64. Use `--play`
 for native Wayland/Vulkan and ALSA, or `--headless` for deterministic replay.
-The desktop path has passed software integration tests only. Fedora/KDE,
-physical keyboard input, the target GPU and audible output are still pending.
+The desktop path has passed software integration tests only. Testing on a
+Wayland desktop with physical keyboard input, hardware rendering and audible
+output is still pending.
 
 ## Build and check
 
@@ -28,12 +29,12 @@ is **ironcomet + data/**, including the offline SPIR-V, QOI and WAV files.
 Use `tools/build-atlases`, `tools/build-soundtrack` and `tools/build-shaders`
 on the Sprite to regenerate them. See [asset origins](source-art/README.md).
 
-## Play on Fedora 45 / KDE Plasma Wayland
+## Play on Linux with Wayland
 
-Use the system loader and Radeon driver, **not** `tools/lavapipe` or the
-Ubuntu packages. Build with the linker names supplied by `vulkan-loader-devel`,
-`wayland-devel` and `alsa-lib-devel`. Run from the package directory, or
-supply `--asset-root /absolute/path/to/data`.
+Use your system's Vulkan loader and a driver that supports Wayland presentation.
+To build from source, install the Vulkan, Wayland client and ALSA development
+libraries. Run from the package directory, or supply
+`--asset-root /absolute/path/to/data`.
 
 ```sh
 blood build --release -o ironcomet
@@ -52,18 +53,17 @@ preference or the largest entered v3 output scale on older compositors.
 The Vulkan device needs FIFO, swapchain transfers and nearest blit support
 to BGRA8 or RGBA8 UNORM. Resize never changes the 1280×720 simulation.
 
-Audio opens ALSA `default`, not a hardware device. Check that `pipewire-alsa`
-is installed and that the game appears in `wpctl status` / `pw-top` while
-playing. If output fails, fix routing or explicitly use `--silent`.
+Audio opens ALSA `default`, not a hardware device. If you use PipeWire,
+check that its ALSA plugin is installed and that the game appears in
+`wpctl status` or `pw-top` while playing. If output fails, fix routing or explicitly use `--silent`.
 `./ironcomet --audio-test` tests the default PCM for 48,000 frames;
 `--audio-test --null` uses ALSA's non-audible, unclocked null sink instead.
 Only the worker touches the PCM and mixer. The game uses a four-tick,
 nonblocking cue queue; the worker writes at most 240 stereo frames at a
 time according to device availability. Check dropped batches on exit.
 
-For acceptance, record `rpm -q kwin-wayland mesa-vulkan-drivers pipewire-alsa`,
-`vulkaninfo --summary`, the session type, the game's **Wayland GPU** line
-(expect RX 9070, not llvmpipe), and PipeWire stream details. Test both modes,
+For acceptance, record the Wayland compositor and version, `vulkaninfo --summary`,
+the game's **Wayland GPU** line and the audio output in use. Test both modes,
 focus changes, resizing, different scale factors, clean close/restarts and
 a full playthrough with sound. `--pacing` logs monotonic intervals between
 returns from presentation, not physical scanout timestamps. Use `--frames N`

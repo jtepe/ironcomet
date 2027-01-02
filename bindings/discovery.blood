@@ -345,6 +345,6 @@ test "Vulkan discovery LP64 layouts" {
 
 test "Lavapipe detection checks device properties not index" {
     assert is_lavapipe(4, 65541, "llvmpipe (LLVM 22.1.2, 256 bits)")
-    assert !is_lavapipe(2, 4098, "AMD Radeon RX 9070")
+    assert !is_lavapipe(2, 0, "Generic Vulkan GPU")
     assert !is_lavapipe(4, 65541, "unrelated CPU renderer")
 }
