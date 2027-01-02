@@ -8,8 +8,11 @@ output is still pending.
 
 ## Build and check
 
-Native builds require **Blood 0.0.28**, **Clang 16 or newer**, a system
-linker and the C development libraries. Blood uses Clang to link the game.
+Native builds require **Blood 0.0.30** (pinned in `package.blood`),
+**Clang 16 or newer**, a system linker and the C development libraries.
+Blood uses Clang to link the game. To upgrade an existing Blood installation,
+run `blood toolchain install 0.0.30` and verify `blood --version` from the
+repository root.
 Put `clang` on `PATH` or set `BLOOD_CC=/path/to/clang` for Blood commands.
 The `tools/check-bindings` script calls `clang` directly, so the full check
 suite needs it on `PATH` even if `BLOOD_CC` is set.
